@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { coerceErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
@@ -40,6 +41,7 @@ import {
   type CodexAppServerRequestMethod,
   type CodexAppServerRequestParams,
   type CodexAppServerRequestResult,
+  type CodexLoginAccountParams,
   isJsonObject,
   isRpcResponse,
   type CodexServerNotification,
@@ -377,6 +379,45 @@ export class CodexAppServerClient {
     return this.requestWithOverloadRetry<T>(method, params, options);
   }
 
+  /**
+   * Single external-auth attempt. The builder owns no prepared bearer snapshot:
+   * it runs only inside the admitted synchronous writer. The scope owner must
+   * retire this dedicated client on any denial or unsuccessful attempt.
+   */
+  async requestScopedExternalAuth(
+    buildParams: () => Extract<CodexLoginAccountParams, { type: "chatgptAuthTokens" }>,
+    options: Pick<RequestOptions, "timeoutMs" | "signal" | "withCurrent"> & {
+      assertCurrent: () => void;
+    },
+  ): Promise<unknown> {
+    try {
+      return await this.requestOnce(
+        "account/login/start",
+        undefined,
+        options,
+        1,
+        undefined,
+        () => {
+          try {
+            return buildParams();
+          } catch (error) {
+            throw error instanceof ScopedOAuthDelegationError
+              ? error
+              : new ScopedOAuthDelegationError("unusable");
+          }
+        },
+      );
+    } catch (error) {
+      const cause = error instanceof Error ? error.cause : undefined;
+      // Never expose a server error or transport diagnostic that may echo login material.
+      throw error instanceof ScopedOAuthDelegationError
+        ? error
+        : cause instanceof ScopedOAuthDelegationError
+          ? cause
+          : new ScopedOAuthDelegationError("unusable");
+    }
+  }
+
   private async requestWithOverloadRetry<T>(
     method: string,
     params: unknown,
@@ -438,6 +479,7 @@ export class CodexAppServerClient {
     options: RequestOptions,
     overloadAttemptOrdinal: number,
     deadline?: number,
+    buildParamsAtWrite?: () => JsonValue,
   ): Promise<T> {
     if (this.closed) {
       return Promise.reject(this.closeError ?? new Error("codex app-server client is closed"));
@@ -500,7 +542,7 @@ export class CodexAppServerClient {
       },
       () => {
         this.writeMessage(
-          message,
+          buildParamsAtWrite ? { ...message, params: buildParamsAtWrite() } : message,
           (error) => attempt.failLocal(error),
           () => attempt.markWritten(),
           initialize?.writeResult,

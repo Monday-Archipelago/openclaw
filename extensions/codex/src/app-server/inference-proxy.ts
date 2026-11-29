@@ -65,6 +65,11 @@ export async function createCodexInferenceProxy(params: {
   configurationIdentity?: string;
   assertCurrent: () => void;
   oauth?: CodexResponsesOAuth;
+  /** Native subscription bearer is supplied by Codex, never resolved by this relay. */
+  scopedNative?: {
+    assertAuthorization: (authorization: string | undefined, accountId: string | undefined) => void;
+    deny: () => never;
+  };
   preserveAzureUrlFeatures?: boolean;
   preserveCodexBackendRoutes?: boolean;
   bindModelExecution?: (
@@ -78,6 +83,11 @@ export async function createCodexInferenceProxy(params: {
   if (params.oauth && upstream.href.replace(/\/$/, "") !== "https://api.openai.com/v1") {
     throw new Error("ChatGPT subscription sharing requires the public Responses endpoint");
   }
+  if (params.scopedNative && (params.oauth ||
+    upstream.href.replace(/\/$/u, "") !== "https://chatgpt.com/backend-api/codex")) {
+    params.scopedNative.deny();
+  }
+  let nativeAuthRejected = false;
   const lifetime = new AbortController();
   const assertCurrent = () => {
     lifetime.signal.throwIfAborted();
@@ -204,8 +214,15 @@ export async function createCodexInferenceProxy(params: {
     }
     const target = new URL(upstream);
     const incoming = new URL(suffix, "http://localhost");
-    if (params.oauth && (incoming.pathname !== "/responses" || incoming.search)) {
+    if ((params.oauth || params.scopedNative) &&
+      (incoming.pathname !== "/responses" || incoming.search)) {
+      if (params.scopedNative) {
+        params.scopedNative.deny();
+      }
       throw new Error(FAILURE);
+    }
+    if (nativeAuthRejected) {
+      params.scopedNative?.deny();
     }
     target.pathname = upstreamPath + incoming.pathname;
     for (const [key, value] of incoming.searchParams) {
@@ -220,7 +237,7 @@ export async function createCodexInferenceProxy(params: {
     context,
     assertCurrent,
     bindModelExecution: params.bindModelExecution,
-    requireAdmission: Boolean(params.oauth),
+    requireAdmission: Boolean(params.oauth || params.scopedNative),
   });
   const server = createServer((req, res) => {
     const socket = req.socket;
@@ -271,6 +288,9 @@ export async function createCodexInferenceProxy(params: {
           const assertAuthorized = () => {
             preparedUpload.assertCurrent();
             auth?.assertCurrent();
+            if (params.scopedNative) {
+              params.scopedNative.assertAuthorization(headers.authorization, headers["chatgpt-account-id"]);
+            }
           };
           if (auth) {
             for (const key of [
@@ -308,6 +328,19 @@ export async function createCodexInferenceProxy(params: {
             auditContext: "codex-parent-local-inference",
           });
           assertAuthorized();
+          if (params.scopedNative && guarded.response.status === 401) {
+            // Allow the pinned native unauthorized callback to reach the host once.
+            // Never send another upstream request with this rejected generation.
+            nativeAuthRejected = true;
+            upload.commit?.();
+            res.writeHead(401, { "content-type": "application/json" }).end(
+              JSON.stringify({ error: { message: "Scoped native authorization denied" } }),
+            );
+            return;
+          }
+          if (params.scopedNative && guarded.response.status === 403) {
+            params.scopedNative.deny();
+          }
           if (guarded.response.status === 401 && params.oauth?.nonRefreshable) {
             // A delegate may not refresh or replay an auth-rejected request.
             await params.oauth.resolve(true);
@@ -422,7 +455,8 @@ export async function createCodexInferenceProxy(params: {
       const failHandshake = () => finish(performance.now() >= deadlineAtMonotonicMs ? 504 : 502);
       try {
         const { target, path } = resolveTarget(req);
-        if (params.oauth) {
+        if (params.oauth || params.scopedNative) {
+          params.scopedNative?.deny();
           throw new Error(FAILURE);
         }
         if (path !== "/responses" && path !== "/guardian" && path !== "/guardian-classifier") {

@@ -407,6 +407,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     startupBinding?.preserveNativeModel === true ||
     preparedAuthRoute?.authRequirement !== "subscription" ||
     preparedAuthRoute.api !== "openai-chatgpt-responses" ||
+    typeof preparedAuthRoute.baseUrl !== "string" ||
     !["https://chatgpt.com/backend-api", "https://chatgpt.com/backend-api/codex"].includes(
       preparedAuthRoute.baseUrl.replace(/\/+$/u, ""),
     )

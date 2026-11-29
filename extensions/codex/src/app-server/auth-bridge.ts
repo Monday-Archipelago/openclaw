@@ -723,6 +723,7 @@ export async function applyCodexAppServerAuthProfile(params: {
     // reserve retirement before this function can materialize the login.
     if (
       !params.client.isScopedNativeAcquisition(native.nativeAccess) ||
+      params.client.getServerVersion() !== "0.164.0" ||
       params.authRequirement !== "subscription" ||
       params.startOptions?.transport !== "stdio" ||
       params.startOptions.homeScope !== "agent"
@@ -746,7 +747,9 @@ export async function applyCodexAppServerAuthProfile(params: {
       { assertCurrent, withCurrent },
     );
     assertCurrent();
-    await assertNativeCodexAccountMatchesRoute(params.client, "subscription", assertCurrent, withCurrent);
+    await assertNativeCodexAccountMatchesRoute(
+      params.client, "subscription", assertCurrent, withCurrent,
+    );
     assertCurrent();
     // Scoped auth never enters the ordinary refresh handoff/cache.
     return undefined;

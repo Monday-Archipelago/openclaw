@@ -323,6 +323,10 @@ export function captureScopedNativeCodexAccess(
     // Let the dedicated client reject accidental token echoes without taking
     // another bearer copy or retaining it in a diagnostic redaction registry.
     containsAccess: (text: string) => text.includes(resolve().projection.access),
+    matchesNativeAuthorization: (authorization: string | undefined, accountId: string | undefined) => {
+      const { projection, routing } = resolve();
+      return authorization === `Bearer ${projection.access}` && accountId === routing.accountId;
+    },
     reserveRetirement: (retire: () => Promise<void>) =>
       registerScopedOAuthRetirement(scope, selection, retire),
   });

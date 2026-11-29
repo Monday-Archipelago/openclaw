@@ -603,6 +603,9 @@ async function createIsolatedCodexAppServerClientOwned(
 }
 
 function startInitializedCodexAppServerClient(params: CodexAppServerClientStartupOptions) {
+  if (getCodexScopedNativeSnapshot(params.preparedAuth)) {
+    return startInitializedCodexAppServerClientOnce(params);
+  }
   return withCodexWebSocketOpenRetry({
     timeoutMs: params.timeoutMs ?? 0,
     signal: params.abandonSignal
@@ -694,12 +697,12 @@ async function startInitializedCodexAppServerClientOnce(
       // observes the new fingerprint without draining unrelated active turns.
       if (!native) {
         await reconcileCodexComputerUseStartArtifacts({
-        startOptions,
-        agentDir: params.agentDir,
-        pluginConfig: params.pluginConfig,
-        ...(desktopGeneration ? { desktopGeneration } : {}),
-        assertCurrent: assertStartupCurrent,
-        ownsIsolatedCodexHome,
+          startOptions,
+          agentDir: params.agentDir,
+          pluginConfig: params.pluginConfig,
+          ...(desktopGeneration ? { desktopGeneration } : {}),
+          assertCurrent: assertStartupCurrent,
+          ownsIsolatedCodexHome,
         });
       }
     } catch (error) {

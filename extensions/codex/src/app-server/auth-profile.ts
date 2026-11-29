@@ -3,12 +3,12 @@ import {
   embeddedAgentLog,
   resolveDefaultAgentDir,
 } from "openclaw/plugin-sdk/agent-harness-registration";
+import { captureScopedNativeCodexAccessForProfile, getScopedOAuthCandidate } from "openclaw/plugin-sdk/agent-runtime";
 import {
   ensureAuthProfileStore,
   ensureAuthProfileStoreAsync,
   resolveAuthProfileOrder,
 } from "openclaw/plugin-sdk/provider-auth";
-import { captureScopedNativeCodexAccessForProfile, getScopedOAuthCandidate } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveProviderIdForAuth } from "openclaw/plugin-sdk/provider-auth-aliases";
 import {
   createCodexAuthProfileSelection,

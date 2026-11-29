@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { CodexScopedNativeSnapshot } from "./auth-types.js";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { coerceErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { CodexCatalogPreviewCache } from "../session-catalog-native-projection.js";
+import type { CodexScopedNativeSnapshot } from "./auth-types.js";
 import {
   closeCodexCatalogClientSource,
   codexCatalogSourceForClient,
@@ -168,9 +168,17 @@ export class CodexAppServerClient {
   private catalogWorkerClosed: Promise<void> | undefined;
   private serverRequestsClosed: Promise<void> | undefined;
   private readonly pending = new Map<number | string, CodexClientRequestAttempt>();
-  private readonly serverRequests = new CodexServerRequests((response) =>
-    this.writeMessage(response),
-  );
+  private readonly serverRequests = new CodexServerRequests((response) => {
+    if (this.scopedNativeAcquisition) {
+      try {
+        this.assertScopedNativeAuthority();
+      } catch {
+        // Retirement already rejected all pending requests; no late server reply.
+        return;
+      }
+    }
+    this.writeMessage(response);
+  });
   private readonly notificationDispatch = new CodexAppServerNotifications();
   private readonly closeHandlers = new Set<(client: CodexAppServerClient) => void>();
   private nextId = 1;
@@ -216,6 +224,10 @@ export class CodexAppServerClient {
     } catch (error) {
       throw this.retireScopedExternalAuth(error);
     }
+  }
+
+  denyScopedNativeInference(): never {
+    throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
   }
 
   bindScopedNativeInferenceRoute(url: string): void {
@@ -453,6 +465,12 @@ export class CodexAppServerClient {
     if (this.scopedExternalAuthAuthority) {
       return this.requestScopedEffect<T>(method, params, options);
     }
+    if (this.scopedNativeAcquisition) {
+      if (method !== "initialize") {
+        return Promise.reject(this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable")));
+      }
+      return this.requestScopedEffect<T>(method, params, options);
+    }
     return this.requestWithOverloadRetry<T>(method, params, options);
   }
 
@@ -573,7 +591,9 @@ export class CodexAppServerClient {
       (config.openai_base_url != null && config.openai_base_url !== this.scopedNativeRoute) ||
       Object.keys(config).some((key) => key.startsWith("model_providers.")) ||
       config["features.respect_system_proxy"] === true ||
-      (isJsonObject(config.features) && config.features.respect_system_proxy === true)
+      config["features.responses_websockets"] === true ||
+      (isJsonObject(config.features) &&
+        (config.features.respect_system_proxy === true || config.features.responses_websockets === true))
     ) {
       throw new ScopedOAuthDelegationError("unusable");
     }
@@ -829,7 +849,7 @@ export class CodexAppServerClient {
     if (this.closed || !parsed || typeof parsed !== "object") {
       return;
     }
-    if (this.scopedNativeAcquisition && this.rejectScopedNativeEcho(JSON.stringify(parsed))) {
+    if (this.scopedNativeAcquisition && this.rejectScopedNativeEcho(JSON.stringify(parsed) ?? "")) {
       return;
     }
     const message = parsed as RpcMessage;
@@ -864,7 +884,13 @@ export class CodexAppServerClient {
         }
         return;
       }
-      this.assertScopedExternalAuthCurrent();
+      if (this.scopedNativeAcquisition) {
+        try {
+          this.assertScopedNativeAuthority();
+        } catch {
+          return;
+        }
+      }
       void this.serverRequests.handle({
         id: message.id,
         method: message.method,

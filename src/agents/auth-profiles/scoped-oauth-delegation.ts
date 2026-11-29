@@ -82,6 +82,8 @@ type Candidate =
     };
 
 const scopes = new WeakMap<ScopedOAuthDelegation, ReadonlyMap<string, Candidate>>();
+const scopeRetirements = new WeakMap<ScopedOAuthDelegation, () => Promise<void>>();
+const closingScopes = new WeakMap<ScopedOAuthDelegation, Promise<void>>();
 
 function assertAuthority(assertCurrent: ScopedOAuthAuthorityAssertion): void {
   let status: ReturnType<ScopedOAuthAuthorityAssertion>;
@@ -172,9 +174,40 @@ export function createScopedOAuthDelegation(
   return scope;
 }
 
-/** Retire capabilities when their lexical runtime scope ends. */
-export function closeScopedOAuthDelegation(scope: ScopedOAuthDelegation): void {
+/**
+ * Reserve the one exclusive child retirement for this scope before starting it.
+ * The callback must join even a pending startup and must not retain a bearer.
+ * A second reservation cannot replace the original lifetime owner.
+ */
+export function registerScopedOAuthRetirement(
+  scope: ScopedOAuthDelegation,
+  selection: { profileId: string; provider: string },
+  retire: () => Promise<void>,
+): void {
+  requireCurrentProjection(scope, selection);
+  if (scopeRetirements.has(scope)) {
+    throw new ScopedOAuthDelegationError("unusable");
+  }
+  scopeRetirements.set(scope, retire);
+}
+
+/** Revoke access synchronously, then join the dedicated physical child cleanup. */
+export function closeScopedOAuthDelegation(scope: ScopedOAuthDelegation): Promise<void> {
+  const existing = closingScopes.get(scope);
+  if (existing) {
+    return existing;
+  }
   scopes.delete(scope);
+  const retire = scopeRetirements.get(scope);
+  scopeRetirements.delete(scope);
+  const closing = Promise.resolve()
+    .then(() => retire?.())
+    .catch(() => {
+      // A cleanup error can contain transport diagnostics. Do not expose it.
+      throw new ScopedOAuthDelegationError("unusable");
+    });
+  closingScopes.set(scope, closing);
+  return closing;
 }
 
 function readScope(scope: ScopedOAuthDelegation): ReadonlyMap<string, Candidate> {

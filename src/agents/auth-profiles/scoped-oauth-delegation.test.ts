@@ -5,6 +5,7 @@ import {
   closeScopedOAuthDelegation,
   createScopedOAuthDelegation,
   hasScopedOAuthCandidate,
+  registerScopedOAuthRetirement,
   resolveScopedOAuthAccess,
   resolveScopedOAuthBindingProof,
   ScopedOAuthDelegationError,
@@ -169,11 +170,58 @@ describe("scoped OAuth delegation", () => {
     );
   });
 
-  it("retires captured capabilities on scope exit", () => {
+  it("retires captured capabilities on scope exit", async () => {
     const scope = scopeFor(credential());
     resolveScopedOAuthAccess(scope, selection);
-    closeScopedOAuthDelegation(scope);
+    const closing = closeScopedOAuthDelegation(scope);
     expectDenial(() => resolveScopedOAuthAccess(scope, selection), "key-domain-mismatch");
+    await closing;
+  });
+
+  it("revokes before retirement, joins pending cleanup and refuses a second child", async () => {
+    const scope = scopeFor(credential());
+    let release: (() => void) | undefined;
+    const retire = vi.fn(async () => {
+      expectDenial(() => resolveScopedOAuthAccess(scope, selection), "key-domain-mismatch");
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    });
+    registerScopedOAuthRetirement(scope, selection, retire);
+    expectDenial(
+      () => registerScopedOAuthRetirement(scope, selection, async () => {}),
+      "unusable",
+    );
+    const closing = closeScopedOAuthDelegation(scope);
+    expectDenial(() => resolveScopedOAuthAccess(scope, selection), "key-domain-mismatch");
+    expect(closeScopedOAuthDelegation(scope)).toBe(closing);
+    await Promise.resolve();
+    expect(retire).toHaveBeenCalledTimes(1);
+    let finished = false;
+    void closing.then(() => {
+      finished = true;
+    });
+    await Promise.resolve();
+    expect(finished).toBe(false);
+    release!();
+    await closing;
+    expect(finished).toBe(true);
+    expectDenial(
+      () => registerScopedOAuthRetirement(scope, selection, retire),
+      "key-domain-mismatch",
+    );
+  });
+
+  it("does not expose a retirement failure's transport diagnostic", async () => {
+    const scope = scopeFor(credential());
+    registerScopedOAuthRetirement(scope, selection, async () => {
+      throw new Error("synthetic-private-cleanup-diagnostic");
+    });
+    await expect(closeScopedOAuthDelegation(scope)).rejects.toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+      reason: "unusable",
+      cause: undefined,
+    });
   });
 
   it("retains rejected admission and rejects ambiguous duplicate profile IDs", () => {

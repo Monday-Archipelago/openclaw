@@ -176,7 +176,7 @@ export async function withAuthProfileStoreAgentDir<T>(
     );
   } finally {
     if (oauthDelegation) {
-      closeScopedOAuthDelegation(oauthDelegation);
+      await closeScopedOAuthDelegation(oauthDelegation);
     }
   }
 }

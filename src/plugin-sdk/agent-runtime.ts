@@ -187,6 +187,7 @@ export { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 export {
   captureScopedOAuthAccessForProfile,
   getScopedOAuthCandidate,
+  registerScopedOAuthRetirementForProfile,
   reportScopedOAuthRuntimeDiagnostic,
   resolveScopedOAuthAccessForProfile,
 } from "../agents/auth-profiles/runtime-scope.js";

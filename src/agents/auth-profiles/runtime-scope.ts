@@ -9,7 +9,9 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
   listScopedOAuthCandidates,
+  registerScopedOAuthRetirement,
   resolveScopedOAuthAccess,
+  ScopedOAuthDelegationError,
   type ScopedOAuthDelegation,
 } from "./scoped-oauth-delegation.js";
 import {
@@ -101,6 +103,19 @@ export function captureScopedOAuthAccessForProfile(profileId: string) {
 
 export function resolveScopedOAuthAccessForProfile(profileId: string, forceRefresh = false) {
   return captureScopedOAuthAccessForProfile(profileId)?.(forceRefresh);
+}
+
+/** Capture the lexical scope, not ambient ALS in a later process callback. */
+export function registerScopedOAuthRetirementForProfile(
+  profileId: string,
+  retire: () => Promise<void>,
+): void {
+  const candidate = getScopedOAuthCandidate(profileId);
+  const scope = getScopedOAuthDelegation();
+  if (!scope || !candidate) {
+    throw new ScopedOAuthDelegationError("missing");
+  }
+  registerScopedOAuthRetirement(scope, candidate, retire);
 }
 
 type WorkerAuthProfileWrites = {

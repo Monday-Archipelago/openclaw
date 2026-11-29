@@ -179,6 +179,8 @@ export class CodexAppServerClient {
   private stderrTail = "";
   private readonly privateTransportSecrets = new Set<string>();
   private privateStderrPending = "";
+  // Set only for the dedicated external-auth client; ordinary clients are unchanged.
+  private scopedExternalAuthAuthority?: () => void;
 
   private constructor(child: CodexAppServerTransport) {
     this.child = child;
@@ -376,22 +378,30 @@ export class CodexAppServerClient {
         ),
       );
     }
+    if (this.scopedExternalAuthAuthority) {
+      return this.requestScopedEffect<T>(method, params, options);
+    }
     return this.requestWithOverloadRetry<T>(method, params, options);
   }
 
   /**
    * Single external-auth attempt. The builder owns no prepared bearer snapshot:
-   * it runs only inside the admitted synchronous writer. The scope owner must
-   * retire this dedicated client on any denial or unsuccessful attempt.
+   * it runs only inside the admitted synchronous writer. Once entered this
+   * physical client cannot relogin, retry or return to ordinary auth.
+   * The scope owner must still join physical process cleanup at scope exit.
    */
   async requestScopedExternalAuth(
     buildParams: () => Extract<CodexLoginAccountParams, { type: "chatgptAuthTokens" }>,
     options: Pick<RequestOptions, "timeoutMs" | "signal" | "withCurrent"> & {
       assertCurrent: () => void;
     },
-  ): Promise<unknown> {
+  ): Promise<void> {
+    if (this.scopedExternalAuthAuthority) {
+      throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+    }
+    this.scopedExternalAuthAuthority = options.assertCurrent;
     try {
-      return await this.requestOnce(
+      await this.requestOnce(
         "account/login/start",
         undefined,
         options,
@@ -407,14 +417,59 @@ export class CodexAppServerClient {
           }
         },
       );
+      this.assertScopedExternalAuthCurrent();
     } catch (error) {
-      const cause = error instanceof Error ? error.cause : undefined;
-      // Never expose a server error or transport diagnostic that may echo login material.
-      throw error instanceof ScopedOAuthDelegationError
+      throw this.retireScopedExternalAuth(error);
+    }
+  }
+
+  private retireScopedExternalAuth(error: unknown): ScopedOAuthDelegationError {
+    const cause = error instanceof Error ? error.cause : undefined;
+    // Never propagate a server error or transport diagnostic that may echo material.
+    const denied =
+      error instanceof ScopedOAuthDelegationError
         ? error
         : cause instanceof ScopedOAuthDelegationError
           ? cause
           : new ScopedOAuthDelegationError("unusable");
+    this.closeWithError(denied);
+    return denied;
+  }
+
+  private assertScopedExternalAuthCurrent(): void {
+    try {
+      this.scopedExternalAuthAuthority?.();
+    } catch (error) {
+      throw this.retireScopedExternalAuth(error);
+    }
+  }
+
+  private async requestScopedEffect<T>(
+    method: string,
+    params: unknown,
+    options: RequestOptions,
+  ): Promise<T> {
+    try {
+      if (method === "account/login/start" || method === "account/logout") {
+        throw new ScopedOAuthDelegationError("unusable");
+      }
+      this.assertScopedExternalAuthCurrent();
+      const result = await this.requestOnce<T>(
+        method,
+        params,
+        {
+          ...options,
+          assertCurrent: () => {
+            options.assertCurrent?.();
+            this.assertScopedExternalAuthCurrent();
+          },
+        },
+        1,
+      );
+      this.assertScopedExternalAuthCurrent();
+      return result;
+    } catch (error) {
+      throw this.retireScopedExternalAuth(error);
     }
   }
 
@@ -553,6 +608,7 @@ export class CodexAppServerClient {
   }
 
   notify(method: string, params?: JsonValue): void {
+    this.assertScopedExternalAuthCurrent();
     this.writeMessage({ method, params });
   }
 
@@ -670,6 +726,23 @@ export class CodexAppServerClient {
       return;
     }
     if ("id" in message && message.id !== undefined) {
+      if (
+        this.scopedExternalAuthAuthority &&
+        message.method === "account/chatgptAuthTokens/refresh"
+      ) {
+        // Denial alone can trigger another callback. Retire admission synchronously
+        // before the ordinary refresh handler can see this request.
+        const denied = new ScopedOAuthDelegationError("force-refresh");
+        try {
+          this.writeMessage({
+            id: message.id,
+            error: { code: -32603, message: denied.message },
+          });
+        } finally {
+          this.retireScopedExternalAuth(denied);
+        }
+        return;
+      }
       void this.serverRequests.handle({
         id: message.id,
         method: message.method,
@@ -726,7 +799,10 @@ export class CodexAppServerClient {
     if (this.markClosed(error)) {
       closeCodexAppServerTransport(this.child, {
         drainStdio: !this.initialized && this.child.startupFailure !== undefined,
-        gracefulExit: Boolean(this.child.pid) && !this.nativeExecutionObserved,
+        gracefulExit:
+          !this.scopedExternalAuthAuthority &&
+          Boolean(this.child.pid) &&
+          !this.nativeExecutionObserved,
       });
     }
   }

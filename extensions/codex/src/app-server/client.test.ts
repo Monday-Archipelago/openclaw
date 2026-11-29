@@ -287,6 +287,76 @@ describe("CodexAppServerClient", () => {
     expect(harness.writes).toHaveLength(1);
   });
 
+  it("retires scoped external auth at the first refresh callback before ordinary handlers", async () => {
+    const harness = createHarness();
+    const ordinaryRefresh = vi.fn(() => ({ accessToken: "must-not-be-used" }));
+    harness.client.addRequestHandler(ordinaryRefresh);
+    const login = harness.client.requestScopedExternalAuth(
+      () => ({
+        type: "chatgptAuthTokens",
+        accessToken: "synthetic-external-access",
+        chatgptAccountId: "synthetic-account",
+        chatgptPlanType: null,
+      }),
+      { assertCurrent: () => {} },
+    );
+    const sent = JSON.parse(await harness.waitForWrite(0));
+    harness.send({ id: sent.id, result: { type: "chatgptAuthTokens" } });
+    await login;
+    const pending = harness.client.request("model/list", {});
+    const rejection = expect(pending).rejects.toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+      reason: "force-refresh",
+    });
+    harness.send({
+      id: 123,
+      method: "account/chatgptAuthTokens/refresh",
+      params: { reason: "unauthorized" },
+    });
+    await rejection;
+    expect(ordinaryRefresh).not.toHaveBeenCalled();
+    expect(harness.client.getCloseError()).toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+      reason: "force-refresh",
+    });
+    const denial = JSON.parse(await harness.waitForWrite(2));
+    expect(denial).toMatchObject({ id: 123, error: { code: -32603 } });
+    expect(JSON.stringify(denial)).not.toContain("synthetic-external-access");
+    await expect(harness.client.request("account/login/start", {})).rejects.toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+    });
+    await harness.client.closeAndWait();
+  });
+
+  it("retires a scoped client before a stale subsequent effect reaches the wire", async () => {
+    const harness = createHarness();
+    let current = true;
+    const login = harness.client.requestScopedExternalAuth(
+      () => ({
+        type: "chatgptAuthTokens",
+        accessToken: "synthetic-external-access",
+        chatgptAccountId: "synthetic-account",
+        chatgptPlanType: null,
+      }),
+      {
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("synthetic-owner-lost");
+          }
+        },
+      },
+    );
+    const sent = JSON.parse(await harness.waitForWrite(0));
+    harness.send({ id: sent.id, result: { type: "chatgptAuthTokens" } });
+    await login;
+    current = false;
+    await expect(harness.client.request("model/list", {})).rejects.toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+    });
+    expect(harness.writes).toHaveLength(1);
+    await harness.client.closeAndWait();
+  });
+
   it("aborts while waiting to retry an overloaded request", async () => {
     vi.useFakeTimers();
     const harness = createHarness();

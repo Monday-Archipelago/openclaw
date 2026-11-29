@@ -1,8 +1,8 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
-import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { codexBuildSymbol } from "../build-state.js";
 import { observeCodexCatalogClient } from "../session-catalog-events.js";
@@ -46,7 +46,10 @@ import {
 } from "./managed-fallback.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import { createCodexResponsesOAuth, isCodexResponsesOAuth } from "./responses-oauth.js";
-import { assertResolvedScopedNativeStart, SCOPED_NATIVE_CODEX_VERSION } from "./scoped-native-start.js";
+import {
+  assertResolvedScopedNativeStart,
+  SCOPED_NATIVE_CODEX_VERSION,
+} from "./scoped-native-start.js";
 import { createSharedCodexAppServerClientKeyResolver } from "./shared-client-key.js";
 import {
   SharedCodexFallbackJoinError,
@@ -133,7 +136,10 @@ async function prepareCodexAppServerClient(
   observeAcquire(options, { boundary: "context" });
   const context = await withCodexAppServerAcquireDeadline(
     options?.timeoutMs ?? 0,
-    ownCodexStartup(lifetime, resolveCodexAppServerClientStartContext(options, startedAt, scopedNativeHome)),
+    ownCodexStartup(
+      lifetime,
+      resolveCodexAppServerClientStartContext(options, startedAt, scopedNativeHome),
+    ),
     abandonSignal,
   );
   return { context, lifetime, abandonSignal, startedAt, assertCurrent };
@@ -539,18 +545,21 @@ export async function createIsolatedCodexAppServerClient(
       ),
     );
     assertCurrent();
-    return await createIsolatedCodexAppServerClientOwned({
-      ...options,
-      assertCurrent,
-      abandonSignal: options.abandonSignal
-        ? AbortSignal.any([options.abandonSignal, controller.signal])
-        : controller.signal,
-      onStartedClient: (client) => {
-        physicalClient = client;
-        client.bindScopedNativeAcquisition(access);
-        options.onStartedClient?.(client);
+    return await createIsolatedCodexAppServerClientOwned(
+      {
+        ...options,
+        assertCurrent,
+        abandonSignal: options.abandonSignal
+          ? AbortSignal.any([options.abandonSignal, controller.signal])
+          : controller.signal,
+        onStartedClient: (client) => {
+          physicalClient = client;
+          client.bindScopedNativeAcquisition(access);
+          options.onStartedClient?.(client);
+        },
       },
-    }, root);
+      root,
+    );
   })();
   try {
     return await startup;
@@ -806,8 +815,10 @@ async function startInitializedCodexAppServerClientOnce(
             : undefined,
         );
         if (native) {
-          if (client.getServerVersion() !== SCOPED_NATIVE_CODEX_VERSION ||
-            !client.isScopedNativeAcquisition(native.nativeAccess)) {
+          if (
+            client.getServerVersion() !== SCOPED_NATIVE_CODEX_VERSION ||
+            !client.isScopedNativeAcquisition(native.nativeAccess)
+          ) {
             throw new ScopedOAuthDelegationError("unusable");
           }
           native.nativeAccess.assertCurrent();
@@ -863,7 +874,9 @@ async function startInitializedCodexAppServerClientOnce(
           agentDir: params.agentDir,
           authProfileId: params.authProfileId ?? undefined,
           authMode:
-            native || params.preparedAuth?.kind === "api-key" || isCodexResponsesOAuth(params.preparedAuth)
+            native ||
+            params.preparedAuth?.kind === "api-key" ||
+            isCodexResponsesOAuth(params.preparedAuth)
               ? "prepared-api-key"
               : "profile",
           ...(params.authProfileStore ? { authProfileStore: params.authProfileStore } : {}),

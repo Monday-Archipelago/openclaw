@@ -1,5 +1,8 @@
 import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-harness-registration";
-import { getScopedOAuthCandidate, ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
+import {
+  getScopedOAuthCandidate,
+  ScopedOAuthDelegationError,
+} from "openclaw/plugin-sdk/agent-runtime";
 import {
   bridgeCodexAppServerStartOptions,
   resolveCodexAppServerPreparedAuthProfileSnapshot,
@@ -22,8 +25,8 @@ import {
 import { waitForCodexDesktopGeneration } from "./desktop-generation.js";
 import { resolveManagedCodexAppServerStartOptions } from "./managed-binary.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
-import type { CodexAppServerClientOptions } from "./shared-client-options.js";
 import { resolveScopedNativeStart } from "./scoped-native-start.js";
+import type { CodexAppServerClientOptions } from "./shared-client-options.js";
 import { shouldTrackDesktopGeneration } from "./shared-client-start-policy.js";
 
 export async function resolveCodexAppServerClientStartContext(
@@ -75,7 +78,10 @@ export async function resolveCodexAppServerClientStartContext(
       desktopGeneration: undefined,
     };
   }
-  if (scopedNativeHome || getScopedOAuthCandidate(options?.authProfileId ?? undefined)?.route === "native-codex") {
+  if (
+    scopedNativeHome ||
+    getScopedOAuthCandidate(options?.authProfileId ?? undefined)?.route === "native-codex"
+  ) {
     throw new ScopedOAuthDelegationError("unusable");
   }
   const desktopGeneration = shouldTrackDesktopGeneration(

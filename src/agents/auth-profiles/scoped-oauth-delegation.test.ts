@@ -190,10 +190,7 @@ describe("scoped OAuth delegation", () => {
       });
     });
     registerScopedOAuthRetirement(scope, selection, retire);
-    expectDenial(
-      () => registerScopedOAuthRetirement(scope, selection, async () => {}),
-      "unusable",
-    );
+    expectDenial(() => registerScopedOAuthRetirement(scope, selection, async () => {}), "unusable");
     const closing = closeScopedOAuthDelegation(scope);
     expectDenial(() => resolveScopedOAuthAccess(scope, selection), "key-domain-mismatch");
     expect(closeScopedOAuthDelegation(scope)).toBe(closing);
@@ -267,9 +264,7 @@ describe("scoped OAuth delegation", () => {
     expect(capability.readAccessAtWrite()).toBe(nativeAccess);
     expect(JSON.stringify(capability)).not.toContain(nativeAccess);
     expect(JSON.stringify(capability)).not.toContain(row.refresh);
-    expect(capability.authFingerprint).toBe(
-      resolveScopedOAuthBindingProof(scope, nativeSelection),
-    );
+    expect(capability.authFingerprint).toBe(resolveScopedOAuthBindingProof(scope, nativeSelection));
     const retire = vi.fn(async () => {});
     capability.reserveRetirement(retire);
     status = "fenced";

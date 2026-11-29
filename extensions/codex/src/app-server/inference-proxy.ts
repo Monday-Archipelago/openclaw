@@ -83,8 +83,10 @@ export async function createCodexInferenceProxy(params: {
   if (params.oauth && upstream.href.replace(/\/$/, "") !== "https://api.openai.com/v1") {
     throw new Error("ChatGPT subscription sharing requires the public Responses endpoint");
   }
-  if (params.scopedNative && (params.oauth ||
-    upstream.href.replace(/\/$/u, "") !== "https://chatgpt.com/backend-api/codex")) {
+  if (
+    params.scopedNative &&
+    (params.oauth || upstream.href.replace(/\/$/u, "") !== "https://chatgpt.com/backend-api/codex")
+  ) {
     params.scopedNative.deny();
   }
   let nativeAuthRejected = false;
@@ -214,8 +216,10 @@ export async function createCodexInferenceProxy(params: {
     }
     const target = new URL(upstream);
     const incoming = new URL(suffix, "http://localhost");
-    if ((params.oauth || params.scopedNative) &&
-      (incoming.pathname !== "/responses" || incoming.search)) {
+    if (
+      (params.oauth || params.scopedNative) &&
+      (incoming.pathname !== "/responses" || incoming.search)
+    ) {
       if (params.scopedNative) {
         params.scopedNative.deny();
       }
@@ -339,9 +343,9 @@ export async function createCodexInferenceProxy(params: {
             // Never send another upstream request with this rejected generation.
             nativeAuthRejected = true;
             upload.commit?.();
-            res.writeHead(401, { "content-type": "application/json" }).end(
-              JSON.stringify({ error: { message: "Scoped native authorization denied" } }),
-            );
+            res
+              .writeHead(401, { "content-type": "application/json" })
+              .end(JSON.stringify({ error: { message: "Scoped native authorization denied" } }));
             return;
           }
           if (params.scopedNative && guarded.response.status === 403) {

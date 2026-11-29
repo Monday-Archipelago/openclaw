@@ -10,13 +10,13 @@ import {
   createEmptyAuthProfileStore,
   pruneAuthProfileStoreReferences,
 } from "./runtime-snapshot-owner.js";
+import { hasScopedNativeCodexCandidateShape } from "./scoped-native-codex-classification.js";
 import {
   captureScopedOAuthAuthorityAssertion,
   captureScopedOAuthPhysicalOwnerId,
   fingerprintScopedOAuthGeneration,
   readScopedOAuthAuthority,
 } from "./scoped-oauth-authority.js";
-import { hasScopedNativeCodexCandidateShape } from "./scoped-native-codex-classification.js";
 import { recoverScopedOAuthAuthFlow } from "./scoped-oauth-classification.js";
 import {
   createScopedOAuthDelegation,

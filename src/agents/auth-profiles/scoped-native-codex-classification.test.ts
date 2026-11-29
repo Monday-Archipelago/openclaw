@@ -118,7 +118,9 @@ describe("scoped native Codex credential-side evidence", () => {
       expect(hasScopedNativeCodexCandidateShape(candidate)).toBe(true);
       expect(classifyScopedNativeCodex(candidate, now)).toBeUndefined();
     }
-    expect(hasScopedNativeCodexCandidateShape(row({ authFlow: "chatgpt-token-sharing" }))).toBe(false);
+    expect(hasScopedNativeCodexCandidateShape(row({ authFlow: "chatgpt-token-sharing" }))).toBe(
+      false,
+    );
   });
 
   it("never extends canonical expiry and rejects both refresh fence states", () => {

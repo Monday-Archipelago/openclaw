@@ -22,7 +22,8 @@ export function assertScopedNativeStartRequest(start: CodexAppServerStartOptions
     start.homeScope !== "agent" ||
     start.commandSource !== "managed" ||
     start.command !== "codex" ||
-    (start.managedCommandOrder && start.managedCommandOrder !== "package-only" &&
+    (start.managedCommandOrder &&
+      start.managedCommandOrder !== "package-only" &&
       start.managedCommandOrder !== "package-first") ||
     start.url ||
     start.authToken ||
@@ -37,9 +38,13 @@ export function assertScopedNativeStartRequest(start: CodexAppServerStartOptions
     throw new ScopedOAuthDelegationError("unusable");
   }
   // Explicit route/credential overrides are not silently converted to native auth.
-  if (Object.keys(start.env ?? {}).some((key) =>
-    /^(?:CODEX|CHATGPT|OPENAI)_(?:.*(?:TOKEN|API_KEY|BASE_URL|AUTH|ENDPOINT|PROXY|BIN|ARGS))/iu.test(key),
-  )) {
+  if (
+    Object.keys(start.env ?? {}).some((key) =>
+      /^(?:CODEX|CHATGPT|OPENAI)_(?:.*(?:TOKEN|API_KEY|BASE_URL|AUTH|ENDPOINT|PROXY|BIN|ARGS))/iu.test(
+        key,
+      ),
+    )
+  ) {
     throw new ScopedOAuthDelegationError("unusable");
   }
 }
@@ -66,10 +71,9 @@ export async function resolveScopedNativeStart(
     TMPDIR: path.join(root, "tmp"),
   };
   const kept = new Set(Object.keys(env).map((key) => key.toUpperCase()));
-  const clearEnv = [...new Set([
-    ...(requested.clearEnv ?? []),
-    ...Object.keys(process.env),
-  ])].filter((key) => !kept.has(key.toUpperCase()));
+  const clearEnv = [
+    ...new Set([...(requested.clearEnv ?? []), ...Object.keys(process.env)]),
+  ].filter((key) => !kept.has(key.toUpperCase()));
   const resolved = await resolveManagedCodexAppServerStartOptions(
     {
       transport: "stdio",
@@ -78,10 +82,15 @@ export async function resolveScopedNativeStart(
       commandSource: "managed",
       managedCommandOrder: "package-only",
       args: [
-        "app-server", "--listen", "stdio://",
-        "-c", 'cli_auth_credentials_store="ephemeral"',
-        "-c", "thread_unload_delay_secs=0",
-        "-c", "features.responses_websockets=false",
+        "app-server",
+        "--listen",
+        "stdio://",
+        "-c",
+        'cli_auth_credentials_store="ephemeral"',
+        "-c",
+        "thread_unload_delay_secs=0",
+        "-c",
+        "features.responses_websockets=false",
       ],
       headers: {},
       cwd: root,
@@ -95,7 +104,9 @@ export async function resolveScopedNativeStart(
   return resolved;
 }
 
-export async function assertResolvedScopedNativeStart(start: CodexAppServerStartOptions): Promise<void> {
+export async function assertResolvedScopedNativeStart(
+  start: CodexAppServerStartOptions,
+): Promise<void> {
   if (
     start.transport !== "stdio" ||
     start.homeScope !== "agent" ||

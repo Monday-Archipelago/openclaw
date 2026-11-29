@@ -13,8 +13,8 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdtemp, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 const PIN = "0.164.0";
 const TIMEOUT_MS = 15_000;
@@ -411,8 +411,7 @@ async function main() {
       .filter((line) => line.includes("AF_INET"))
       .some(
         (line) =>
-          !line.includes('inet_addr("127.0.0.1")') &&
-          !line.includes('inet_pton(AF_INET6, "::1"'),
+          !line.includes('inet_addr("127.0.0.1")') && !line.includes('inet_pton(AF_INET6, "::1"'),
       );
     const result = {
       appServerVersion: reportedVersion,

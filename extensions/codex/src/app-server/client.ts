@@ -4,11 +4,11 @@ import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { coerceErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { CodexCatalogPreviewCache } from "../session-catalog-native-projection.js";
-import type { CodexScopedNativeSnapshot } from "./auth-types.js";
 import {
   closeCodexCatalogClientSource,
   codexCatalogSourceForClient,
 } from "../session-catalog-source.js";
+import type { CodexScopedNativeSnapshot } from "./auth-types.js";
 import type { CodexClientRequestAttempt } from "./client-catalog-response.js";
 import { CodexCatalogWorker, codexCatalogRequestId } from "./client-catalog-worker.js";
 import {
@@ -233,8 +233,11 @@ export class CodexAppServerClient {
   bindScopedNativeInferenceRoute(url: string): void {
     this.assertScopedNativeAuthority();
     const parsed = new URL(url);
-    if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" ||
-      (this.scopedNativeRoute && this.scopedNativeRoute !== url)) {
+    if (
+      parsed.protocol !== "http:" ||
+      parsed.hostname !== "127.0.0.1" ||
+      (this.scopedNativeRoute && this.scopedNativeRoute !== url)
+    ) {
       throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
     }
     this.scopedNativeRoute = url;
@@ -451,7 +454,9 @@ export class CodexAppServerClient {
     }
     if (options.signal?.aborted) {
       if (this.scopedNativeAcquisition) {
-        return Promise.reject(this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable")));
+        return Promise.reject(
+          this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable")),
+        );
       }
       return Promise.reject(
         new CodexAppServerLocalRequestCancellationError(
@@ -467,7 +472,9 @@ export class CodexAppServerClient {
     }
     if (this.scopedNativeAcquisition) {
       if (method !== "initialize") {
-        return Promise.reject(this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable")));
+        return Promise.reject(
+          this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable")),
+        );
       }
       return this.requestScopedEffect<T>(method, params, options);
     }
@@ -491,22 +498,15 @@ export class CodexAppServerClient {
     }
     this.scopedExternalAuthAuthority = options.assertCurrent;
     try {
-      await this.requestOnce(
-        "account/login/start",
-        undefined,
-        options,
-        1,
-        undefined,
-        () => {
-          try {
-            return buildParams();
-          } catch (error) {
-            throw error instanceof ScopedOAuthDelegationError
-              ? error
-              : new ScopedOAuthDelegationError("unusable");
-          }
-        },
-      );
+      await this.requestOnce("account/login/start", undefined, options, 1, undefined, () => {
+        try {
+          return buildParams();
+        } catch (error) {
+          throw error instanceof ScopedOAuthDelegationError
+            ? error
+            : new ScopedOAuthDelegationError("unusable");
+        }
+      });
       this.assertScopedExternalAuthCurrent();
     } catch (error) {
       throw this.retireScopedExternalAuth(error);
@@ -576,7 +576,9 @@ export class CodexAppServerClient {
       method === "config/value/write" ||
       method === "config/batchWrite" ||
       (method === "account/read" && value.refreshToken === true) ||
-      (method.startsWith("account/") && method !== "account/read" && method !== "account/rateLimits/read")
+      (method.startsWith("account/") &&
+        method !== "account/read" &&
+        method !== "account/rateLimits/read")
     ) {
       throw new ScopedOAuthDelegationError("unusable");
     }
@@ -587,7 +589,8 @@ export class CodexAppServerClient {
     if (
       (config.model_provider != null && config.model_provider !== "openai") ||
       (config.model_providers != null &&
-        (!isJsonObject(config.model_providers) || Object.keys(config.model_providers).length > 0)) ||
+        (!isJsonObject(config.model_providers) ||
+          Object.keys(config.model_providers).length > 0)) ||
       (config.chatgpt_base_url != null &&
         (typeof config.chatgpt_base_url !== "string" ||
           config.chatgpt_base_url.replace(/\/+$/u, "") !== "https://chatgpt.com/backend-api")) ||
@@ -596,7 +599,8 @@ export class CodexAppServerClient {
       config["features.respect_system_proxy"] === true ||
       config["features.responses_websockets"] === true ||
       (isJsonObject(config.features) &&
-        (config.features.respect_system_proxy === true || config.features.responses_websockets === true))
+        (config.features.respect_system_proxy === true ||
+          config.features.responses_websockets === true))
     ) {
       throw new ScopedOAuthDelegationError("unusable");
     }
@@ -787,7 +791,8 @@ export class CodexAppServerClient {
     const [result] = await Promise.all([
       closeCodexAppServerTransportAndWait(this.child, {
         ...options,
-        gracefulExit: !this.scopedNativeAcquisition && Boolean(this.child.pid) && !this.nativeExecutionObserved,
+        gracefulExit:
+          !this.scopedNativeAcquisition && Boolean(this.child.pid) && !this.nativeExecutionObserved,
       }),
       this.waitForCloseWork(),
     ]);
@@ -815,9 +820,8 @@ export class CodexAppServerClient {
     onNativeExecution: () => {
       this.nativeExecutionObserved = true;
     },
-    sanitizeError: (error) => this.scopedNativeAcquisition
-      ? new ScopedOAuthDelegationError("unusable")
-      : error,
+    sanitizeError: (error) =>
+      this.scopedNativeAcquisition ? new ScopedOAuthDelegationError("unusable") : error,
   });
 
   /** Protect private loopback route capabilities before native diagnostics can mention them. */
@@ -928,14 +932,19 @@ export class CodexAppServerClient {
 
   private handleNotification(notification: CodexServerNotification): void {
     const params = notification.params;
-    if (this.scopedNativeAcquisition && (
-      notification.method === "error" ||
-      (this.scopedExternalAuthAuthority &&
-        notification.method === "account/updated" && isJsonObject(params) &&
-        params.authMode !== "chatgpt" && params.authMode !== "chatgptAuthTokens") ||
-      (notification.method === "turn/completed" && isJsonObject(params) &&
-        isJsonObject(params.turn) && params.turn.error != null)
-    )) {
+    if (
+      this.scopedNativeAcquisition &&
+      (notification.method === "error" ||
+        (this.scopedExternalAuthAuthority &&
+          notification.method === "account/updated" &&
+          isJsonObject(params) &&
+          params.authMode !== "chatgpt" &&
+          params.authMode !== "chatgptAuthTokens") ||
+        (notification.method === "turn/completed" &&
+          isJsonObject(params) &&
+          isJsonObject(params.turn) &&
+          params.turn.error != null))
+    ) {
       this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
       return;
     }
@@ -969,8 +978,10 @@ export class CodexAppServerClient {
       closeCodexAppServerTransport(this.child, {
         drainStdio: !this.initialized && this.child.startupFailure !== undefined,
         gracefulExit:
-          !this.scopedNativeAcquisition && !this.scopedExternalAuthAuthority &&
-          Boolean(this.child.pid) && !this.nativeExecutionObserved,
+          !this.scopedNativeAcquisition &&
+          !this.scopedExternalAuthAuthority &&
+          Boolean(this.child.pid) &&
+          !this.nativeExecutionObserved,
       });
     }
   }

@@ -228,7 +228,10 @@ function resolveScopedCodexProjection(profileId: string | undefined) {
 export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
   params: CodexAppServerAuthProfileLookup,
 ): Promise<CodexAppServerPreparedAuthProfileSnapshot | undefined> {
-  if (params.authProfileId && getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex") {
+  if (
+    params.authProfileId &&
+    getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex"
+  ) {
     const nativeAccess = captureScopedNativeCodexAccessForProfile(params.authProfileId);
     return Object.freeze({
       inferenceAuth: "scoped-native" as const,
@@ -325,7 +328,10 @@ export async function resolveCodexAppServerPreparedAuthHandoff(params: {
   const selectedCredential = params.authProfileId
     ? params.authProfileStore.profiles[params.authProfileId]
     : undefined;
-  if (params.authProfileId && getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex") {
+  if (
+    params.authProfileId &&
+    getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex"
+  ) {
     if (usesNativeHome || params.requirePreparedAuth || params.authRequirement !== "subscription") {
       throw new ScopedOAuthDelegationError("unusable");
     }
@@ -434,7 +440,10 @@ export async function resolveCodexAppServerPreparedAuthHandoff(params: {
 export async function resolveCodexAppServerAuthAccountCacheKey(
   params: CodexAppServerAuthProfileLookup,
 ): Promise<string | undefined> {
-  if (params.authProfileId && getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex") {
+  if (
+    params.authProfileId &&
+    getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex"
+  ) {
     return captureScopedNativeCodexAccessForProfile(params.authProfileId).authFingerprint;
   }
   const delegated = resolveScopedCodexProjection(params.authProfileId);
@@ -748,7 +757,10 @@ export async function applyCodexAppServerAuthProfile(params: {
     );
     assertCurrent();
     await assertNativeCodexAccountMatchesRoute(
-      params.client, "subscription", assertCurrent, withCurrent,
+      params.client,
+      "subscription",
+      assertCurrent,
+      withCurrent,
     );
     assertCurrent();
     // Scoped auth never enters the ordinary refresh handoff/cache.

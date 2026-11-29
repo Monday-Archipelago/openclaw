@@ -23,12 +23,18 @@ const accountId = "synthetic-workspace";
 const bearer = "synthetic-native-access";
 const store = { version: 1 as const, profiles: {} };
 const start: CodexAppServerStartOptions = {
-  transport: "stdio", command: "codex", commandSource: "managed",
-  args: ["app-server"], homeScope: "agent", headers: {},
+  transport: "stdio",
+  command: "codex",
+  commandSource: "managed",
+  args: ["app-server"],
+  homeScope: "agent",
+  headers: {},
 };
 const handoffParams = {
-  authRequirement: "subscription" as const, homeScope: "agent" as const,
-  authProfileId: profileId, authProfileStore: store,
+  authRequirement: "subscription" as const,
+  homeScope: "agent" as const,
+  authProfileId: profileId,
+  authProfileStore: store,
   subscriptionProfileRequiredError: "required",
   subscriptionProfileUnusableError: "unusable",
 };
@@ -44,16 +50,25 @@ function capability() {
     routing: { kind: "native-codex" as const, accountId, expires: Date.now() + 60_000 },
     authFingerprint: "synthetic-keyed-proof",
     assertCurrent,
-    readAccessAtWrite: vi.fn(() => { assertCurrent(); return bearer; }),
+    readAccessAtWrite: vi.fn(() => {
+      assertCurrent();
+      return bearer;
+    }),
     containsAccess: (text: string) => text.includes(bearer),
     matchesNativeAuthorization: (authorization: string | undefined, account: string | undefined) =>
       authorization === "Bearer " + bearer && account === accountId,
     reserveRetirement: vi.fn(),
   };
-  delegated.get.mockImplementation((id) => id === profileId
-    ? { profileId, provider: "openai", route: "native-codex" } : undefined);
+  delegated.get.mockImplementation((id) =>
+    id === profileId ? { profileId, provider: "openai", route: "native-codex" } : undefined,
+  );
   delegated.capture.mockReturnValue(access);
-  return { access, revoke: () => { current = false; } };
+  return {
+    access,
+    revoke: () => {
+      current = false;
+    },
+  };
 }
 
 async function prepare() {
@@ -83,22 +98,34 @@ describe("native scoped auth integration boundaries", () => {
     expect(prepared.snapshot.nativeAccess).toBe(access);
     expect(prepared.snapshot).not.toHaveProperty("loginParams");
     expect(JSON.stringify(prepared)).not.toContain(bearer);
-    expect(await prepareCodexAppServerAuthBinding({
-      authProfileId: profileId, authProfileStore: store, agentDir: "/synthetic", config: {},
-    })).toMatchObject({ fingerprint: access.authFingerprint });
+    expect(
+      await prepareCodexAppServerAuthBinding({
+        authProfileId: profileId,
+        authProfileStore: store,
+        agentDir: "/synthetic",
+        config: {},
+      }),
+    ).toMatchObject({ fingerprint: access.authFingerprint });
     expect(access.readAccessAtWrite).not.toHaveBeenCalled();
     for (const overrides of [
       { homeScope: "user" as const },
       { requirePreparedAuth: true },
       { authRequirement: "api-key" as const },
     ]) {
-      await expect(resolveCodexAppServerPreparedAuthHandoff({
-        ...handoffParams, ...overrides,
-      })).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
+      await expect(
+        resolveCodexAppServerPreparedAuthHandoff({
+          ...handoffParams,
+          ...overrides,
+        }),
+      ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
     }
-    await expect(getLeasedSharedCodexAppServerClient({
-      preparedAuth: prepared, authRequirement: "subscription", startOptions: start,
-    })).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
+    await expect(
+      getLeasedSharedCodexAppServerClient({
+        preparedAuth: prepared,
+        authRequirement: "subscription",
+        startOptions: start,
+      }),
+    ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
     expect(access.readAccessAtWrite).not.toHaveBeenCalled();
   });
 
@@ -107,33 +134,50 @@ describe("native scoped auth integration boundaries", () => {
     const preparedAuth = await prepare();
     const h = createClientHarness();
     try {
-      await expect(applyCodexAppServerAuthProfile({
-        client: h.client, preparedAuth, authRequirement: "subscription", startOptions: start,
-      })).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
+      await expect(
+        applyCodexAppServerAuthProfile({
+          client: h.client,
+          preparedAuth,
+          authRequirement: "subscription",
+          startOptions: start,
+        }),
+      ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
       expect(access.readAccessAtWrite).not.toHaveBeenCalled();
       h.client.bindScopedNativeAcquisition(access);
       await initialize(h);
       const applied = applyCodexAppServerAuthProfile({
-        client: h.client, preparedAuth, authRequirement: "subscription", startOptions: start,
+        client: h.client,
+        preparedAuth,
+        authRequirement: "subscription",
+        startOptions: start,
       });
       const login = await waitForHarnessRequest(h, "account/login/start");
       expect(login.params).toEqual({
-        type: "chatgptAuthTokens", accessToken: bearer,
-        chatgptAccountId: accountId, chatgptPlanType: null,
+        type: "chatgptAuthTokens",
+        accessToken: bearer,
+        chatgptAccountId: accountId,
+        chatgptPlanType: null,
       });
       h.send({ id: login.id, result: { type: "chatgptAuthTokens" } });
       const account = await waitForHarnessRequest(h, "account/read");
       expect(account.params).toEqual({ refreshToken: false });
-      h.send({ id: account.id, result: { account: { type: "chatgpt", email: null, planType: "pro" } } });
+      h.send({
+        id: account.id,
+        result: { account: { type: "chatgpt", email: null, planType: "pro" } },
+      });
       expect(await applied).toBeUndefined();
       expect(access.readAccessAtWrite).toHaveBeenCalledTimes(1);
       h.send({
-        id: "refresh", method: "account/chatgptAuthTokens/refresh",
+        id: "refresh",
+        method: "account/chatgptAuthTokens/refresh",
         params: { reason: "unauthorized", previousAccountId: accountId },
       });
-      await vi.waitFor(() => expect(h.client.getCloseError()).toMatchObject({
-        code: "SCOPED_OAUTH_DELEGATION", reason: "force-refresh",
-      }));
+      await vi.waitFor(() =>
+        expect(h.client.getCloseError()).toMatchObject({
+          code: "SCOPED_OAUTH_DELEGATION",
+          reason: "force-refresh",
+        }),
+      );
       expect(access.readAccessAtWrite).toHaveBeenCalledTimes(1);
     } finally {
       h.client.close();
@@ -148,9 +192,14 @@ describe("native scoped auth integration boundaries", () => {
       h.client.bindScopedNativeAcquisition(access);
       await initialize(h);
       let release!: () => void;
-      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       const applied = applyCodexAppServerAuthProfile({
-        client: h.client, preparedAuth, authRequirement: "subscription", startOptions: start,
+        client: h.client,
+        preparedAuth,
+        authRequirement: "subscription",
+        startOptions: start,
         assertCurrentAsync: () => gate,
       });
       const denied = expect(applied).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });

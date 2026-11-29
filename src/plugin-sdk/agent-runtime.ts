@@ -185,6 +185,7 @@ export { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 
 // Internal host-scoped delegation access for the managed Codex Responses bridge.
 export {
+  captureScopedNativeCodexAccessForProfile,
   captureScopedOAuthAccessForProfile,
   getScopedOAuthCandidate,
   registerScopedOAuthRetirementForProfile,

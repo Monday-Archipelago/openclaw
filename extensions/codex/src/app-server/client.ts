@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { coerceErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { CodexCatalogPreviewCache } from "../session-catalog-native-projection.js";
@@ -727,8 +727,7 @@ export class CodexAppServerClient {
     }
     if ("id" in message && message.id !== undefined) {
       if (
-        this.scopedExternalAuthAuthority &&
-        message.method === "account/chatgptAuthTokens/refresh"
+        this.scopedExternalAuthAuthority && message.method === "account/chatgptAuthTokens/refresh"
       ) {
         // Denial alone can trigger another callback. Retire admission synchronously
         // before the ordinary refresh handler can see this request.
@@ -800,9 +799,7 @@ export class CodexAppServerClient {
       closeCodexAppServerTransport(this.child, {
         drainStdio: !this.initialized && this.child.startupFailure !== undefined,
         gracefulExit:
-          !this.scopedExternalAuthAuthority &&
-          Boolean(this.child.pid) &&
-          !this.nativeExecutionObserved,
+          !this.scopedExternalAuthAuthority && Boolean(this.child.pid) && !this.nativeExecutionObserved,
       });
     }
   }

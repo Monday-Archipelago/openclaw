@@ -271,17 +271,16 @@ describe("CodexAppServerClient", () => {
     const pending = harness.client.requestScopedExternalAuth(builder, {
       assertCurrent: () => {},
     });
-    const rejection = expect(pending).rejects.toMatchObject({
-      code: "SCOPED_OAUTH_DELEGATION",
-      reason: "unusable",
-      cause: undefined,
-    });
+    const rejection = pending.catch((error: unknown) => error);
     const sent = JSON.parse(harness.writes[0] ?? "{}");
     harness.send({
       id: sent.id,
       error: { code: -32_001, message: "synthetic-external-access" },
     });
-    await rejection;
+    const denied = await rejection;
+    expect(denied).toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
+    expect(denied).not.toHaveProperty("cause");
+    expect(String(denied)).not.toContain("synthetic-external-access");
     await vi.advanceTimersByTimeAsync(1_000);
     expect(builder).toHaveBeenCalledTimes(1);
     expect(harness.writes).toHaveLength(1);

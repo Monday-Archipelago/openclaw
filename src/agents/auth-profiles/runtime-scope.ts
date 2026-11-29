@@ -8,6 +8,7 @@ import type { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import {
+  captureScopedNativeCodexAccess,
   listScopedOAuthCandidates,
   registerScopedOAuthRetirement,
   resolveScopedOAuthAccess,
@@ -103,6 +104,16 @@ export function captureScopedOAuthAccessForProfile(profileId: string) {
 
 export function resolveScopedOAuthAccessForProfile(profileId: string, forceRefresh = false) {
   return captureScopedOAuthAccessForProfile(profileId)?.(forceRefresh);
+}
+
+/** Native-only capability; generic scoped bearer resolution denies native candidates. */
+export function captureScopedNativeCodexAccessForProfile(profileId: string) {
+  const scope = getScopedOAuthDelegation();
+  const candidate = getScopedOAuthCandidate(profileId);
+  if (!scope || candidate?.route !== "native-codex") {
+    throw new ScopedOAuthDelegationError("unusable");
+  }
+  return captureScopedNativeCodexAccess(scope, candidate);
 }
 
 /** Capture the lexical scope, not ambient ALS in a later process callback. */

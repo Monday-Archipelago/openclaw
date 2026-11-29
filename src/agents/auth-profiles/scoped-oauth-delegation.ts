@@ -2,6 +2,10 @@ import { fingerprintAuthProfileCredential } from "../execution-auth-binding.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import { resolveTokenExpiryState } from "./credential-state.js";
 import { isOAuthRefreshFence } from "./oauth-refresh-marker.js";
+import {
+  classifyScopedNativeCodex,
+  type ScopedNativeCodexRouting,
+} from "./scoped-native-codex-classification.js";
 import { recoverScopedOAuthAuthFlow } from "./scoped-oauth-classification.js";
 import type { OAuthCredential } from "./types.js";
 
@@ -70,16 +74,24 @@ export type ScopedOAuthCandidateMetadata = Readonly<{
   profileId: string;
   provider: string;
   authFlow?: string;
+  route?: "native-codex";
 }>;
 
-type Candidate =
-  | { reason: ScopedOAuthDelegationReason; provider: string; authFlow?: string }
-  | {
-      projection: ScopedOAuthAccessProjection;
-      assertCurrent: ScopedOAuthAuthorityAssertion;
-      provider: string;
-      authFlow?: string;
-    };
+type CandidateRoute = {
+  provider: string;
+  authFlow?: string;
+  route?: "native-codex";
+};
+
+type Candidate = CandidateRoute &
+  (
+    | { reason: ScopedOAuthDelegationReason }
+    | {
+        projection: ScopedOAuthAccessProjection;
+        assertCurrent: ScopedOAuthAuthorityAssertion;
+        nativeRouting?: ScopedNativeCodexRouting;
+      }
+  );
 
 const scopes = new WeakMap<ScopedOAuthDelegation, ReadonlyMap<string, Candidate>>();
 const scopeRetirements = new WeakMap<ScopedOAuthDelegation, () => Promise<void>>();
@@ -120,15 +132,18 @@ export function createScopedOAuthDelegation(
     profileId: string;
     provider: string;
     credential?: OAuthCredential & { setup?: unknown };
+    /** A canonical shared-store owner must choose this; never an ordinary resolver. */
+    route?: "native-codex";
     assertCurrent: ScopedOAuthAuthorityAssertion;
   }[],
 ): ScopedOAuthDelegation {
   const entries = new Map<string, Candidate>();
-  for (const { profileId, provider, credential, assertCurrent } of candidates) {
+  for (const { profileId, provider, credential, route, assertCurrent } of candidates) {
     const recoveredAuthFlow = credential ? recoverScopedOAuthAuthFlow(credential) : undefined;
     const authFlow = credential?.authFlow ?? recoveredAuthFlow;
+    const metadata = { provider, authFlow, ...(route ? { route } : {}) };
     if (entries.has(profileId)) {
-      entries.set(profileId, { provider, authFlow, reason: "unusable" });
+      entries.set(profileId, { ...metadata, reason: "unusable" });
       continue;
     }
     try {
@@ -146,6 +161,15 @@ export function createScopedOAuthDelegation(
         throw new ScopedOAuthDelegationError("unusable");
       }
       assertExpiry(credential.expires);
+      // Keep denied markers, including expiry/fence, distinct from valid projections.
+      // Classification is derived internally, never accepted from a caller.
+      const nativeRouting =
+        route === "native-codex" && credential.setup === undefined
+          ? classifyScopedNativeCodex({ ...credential, setup: undefined })
+          : undefined;
+      if (route === "native-codex" && !nativeRouting) {
+        throw new ScopedOAuthDelegationError("unusable");
+      }
       const proof = fingerprintAuthProfileCredential({ profileId, credential });
       if (!proof) {
         throw new ScopedOAuthDelegationError("unusable");
@@ -154,17 +178,16 @@ export function createScopedOAuthDelegation(
         profileId,
         provider,
         credential.access,
-        credential.expires,
+        nativeRouting?.expires ?? credential.expires,
         authFlow,
         // A recovered SIWC accountId identifies the grant, not the inference workspace.
         recoveredAuthFlow ? undefined : credential.accountId,
         proof,
       );
-      entries.set(profileId, { provider, authFlow, projection, assertCurrent });
+      entries.set(profileId, { ...metadata, projection, assertCurrent, nativeRouting });
     } catch (error) {
       entries.set(profileId, {
-        provider,
-        authFlow,
+        ...metadata,
         reason: error instanceof ScopedOAuthDelegationError ? error.reason : "unusable",
       });
     }
@@ -227,10 +250,11 @@ export function hasScopedOAuthCandidate(scope: ScopedOAuthDelegation, profileId:
 export function listScopedOAuthCandidates(
   scope: ScopedOAuthDelegation,
 ): ScopedOAuthCandidateMetadata[] {
-  return [...readScope(scope)].map(([profileId, { provider, authFlow }]) => ({
+  return [...readScope(scope)].map(([profileId, { provider, authFlow, route }]) => ({
     profileId,
     provider,
     authFlow,
+    ...(route ? { route } : {}),
   }));
 }
 
@@ -259,7 +283,46 @@ export function resolveScopedOAuthAccess(
   scope: ScopedOAuthDelegation,
   selection: { profileId: string; provider: string; forceRefresh?: boolean },
 ): ScopedOAuthAccessProjection {
-  return requireCurrentProjection(scope, selection);
+  const projection = requireCurrentProjection(scope, selection);
+  if (readScope(scope).get(selection.profileId)?.route === "native-codex") {
+    // Never release a native subscription bearer through the generic OAuth resolver.
+    throw new ScopedOAuthDelegationError("unusable");
+  }
+  return projection;
+}
+
+type ScopedNativeSelection = { profileId: string; provider: string };
+
+/**
+ * Route-specific capability, never a reconstructed OAuth credential. A native
+ * subscription transport must verify its physical route before invoking the
+ * wire accessor. The accessor itself revalidates the captured scope on every call.
+ * A request already dispatched cannot be revoked.
+ */
+export function captureScopedNativeCodexAccess(
+  scope: ScopedOAuthDelegation,
+  selection: ScopedNativeSelection,
+) {
+  const resolve = () => {
+    const projection = requireCurrentProjection(scope, selection);
+    const candidate = readScope(scope).get(selection.profileId);
+    if (!candidate || "reason" in candidate || !candidate.nativeRouting) {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    return { projection, routing: candidate.nativeRouting };
+  };
+  const { projection, routing } = resolve();
+  return Object.freeze({
+    routing,
+    authFingerprint: projection.authFingerprint,
+    assertCurrent: () => {
+      resolve();
+    },
+    // Only the dedicated native transport calls this at its admitted physical write.
+    readAccessAtWrite: () => resolve().projection.access,
+    reserveRetirement: (retire: () => Promise<void>) =>
+      registerScopedOAuthRetirement(scope, selection, retire),
+  });
 }
 
 /** Revalidate at successful-run binding, without a durable OAuth row or ID token. */

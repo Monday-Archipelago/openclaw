@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fingerprintAuthProfileCredential } from "../execution-auth-binding.js";
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import {
+  captureScopedNativeCodexAccess,
   closeScopedOAuthDelegation,
   createScopedOAuthDelegation,
   hasScopedOAuthCandidate,
+  listScopedOAuthCandidates,
   registerScopedOAuthRetirement,
   resolveScopedOAuthAccess,
   resolveScopedOAuthBindingProof,
@@ -217,11 +219,81 @@ describe("scoped OAuth delegation", () => {
     registerScopedOAuthRetirement(scope, selection, async () => {
       throw new Error("synthetic-private-cleanup-diagnostic");
     });
-    await expect(closeScopedOAuthDelegation(scope)).rejects.toMatchObject({
-      code: "SCOPED_OAUTH_DELEGATION",
-      reason: "unusable",
-      cause: undefined,
+    const denied = await closeScopedOAuthDelegation(scope).catch((error: unknown) => error);
+    expect(denied).toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
+    expect(denied).not.toHaveProperty("cause");
+    expect(String(denied)).not.toContain("synthetic-private-cleanup-diagnostic");
+  });
+
+  it("separates native routing metadata and the wire accessor from generic OAuth access", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const nativeSelection = { profileId: "openai:synthetic-native", provider: "openai" };
+    const nativeAccess = [
+      "e30",
+      Buffer.from(
+        JSON.stringify({
+          exp: now / 1000 + 1,
+          "https://api.openai.com/auth": { chatgpt_account_id: "synthetic-workspace" },
+        }),
+      ).toString("base64url"),
+      "synthetic-signature",
+    ].join(".");
+    const row = credential({
+      provider: "openai",
+      access: nativeAccess,
+      accountId: "synthetic-workspace",
+      authFlow: undefined,
+      expires: now + 2_000,
     });
+    let status: ReturnType<ScopedOAuthAuthorityAssertion> = "current";
+    const scope = createScopedOAuthDelegation([
+      {
+        ...nativeSelection,
+        route: "native-codex",
+        credential: row,
+        assertCurrent: () => status,
+      },
+    ]);
+    expect(listScopedOAuthCandidates(scope)).toEqual([
+      { ...nativeSelection, authFlow: undefined, route: "native-codex" },
+    ]);
+    expectDenial(() => resolveScopedOAuthAccess(scope, nativeSelection), "unusable");
+    const capability = captureScopedNativeCodexAccess(scope, nativeSelection);
+    expect(capability.routing).toEqual({
+      kind: "native-codex",
+      accountId: "synthetic-workspace",
+      expires: now + 1_000,
+    });
+    expect(capability.readAccessAtWrite()).toBe(nativeAccess);
+    expect(JSON.stringify(capability)).not.toContain(nativeAccess);
+    expect(JSON.stringify(capability)).not.toContain(row.refresh);
+    expect(capability.authFingerprint).toBe(
+      resolveScopedOAuthBindingProof(scope, nativeSelection),
+    );
+    const retire = vi.fn(async () => {});
+    capability.reserveRetirement(retire);
+    status = "fenced";
+    expectDenial(() => capability.readAccessAtWrite(), "fenced");
+    expectDenial(() => capability.assertCurrent(), "fenced");
+    expectDenial(() => resolveScopedOAuthBindingProof(scope, nativeSelection), "fenced");
+    await closeScopedOAuthDelegation(scope);
+    expect(retire).toHaveBeenCalledTimes(1);
+    expectDenial(() => capability.readAccessAtWrite(), "key-domain-mismatch");
+  });
+
+  it("retains unusable native markers and does not allow SIWC into the native accessor", () => {
+    const denied = createScopedOAuthDelegation([
+      {
+        ...selection,
+        route: "native-codex",
+        credential: credential(),
+        assertCurrent: () => "current",
+      },
+    ]);
+    expect(hasScopedOAuthCandidate(denied, selection.profileId)).toBe(true);
+    expectDenial(() => captureScopedNativeCodexAccess(denied, selection), "unusable");
+    const ordinary = scopeFor(credential());
+    expectDenial(() => captureScopedNativeCodexAccess(ordinary, selection), "unusable");
   });
 
   it("retains rejected admission and rejects ambiguous duplicate profile IDs", () => {

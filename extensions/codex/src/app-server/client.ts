@@ -586,8 +586,11 @@ export class CodexAppServerClient {
     const config = isJsonObject(value.config) ? value.config : {};
     if (
       (config.model_provider != null && config.model_provider !== "openai") ||
-      config.model_providers != null ||
-      config.chatgpt_base_url != null ||
+      (config.model_providers != null &&
+        (!isJsonObject(config.model_providers) || Object.keys(config.model_providers).length > 0)) ||
+      (config.chatgpt_base_url != null &&
+        (typeof config.chatgpt_base_url !== "string" ||
+          config.chatgpt_base_url.replace(/\/+$/u, "") !== "https://chatgpt.com/backend-api")) ||
       (config.openai_base_url != null && config.openai_base_url !== this.scopedNativeRoute) ||
       Object.keys(config).some((key) => key.startsWith("model_providers.")) ||
       config["features.respect_system_proxy"] === true ||
@@ -927,7 +930,8 @@ export class CodexAppServerClient {
     const params = notification.params;
     if (this.scopedNativeAcquisition && (
       notification.method === "error" ||
-      (notification.method === "account/updated" && isJsonObject(params) &&
+      (this.scopedExternalAuthAuthority &&
+        notification.method === "account/updated" && isJsonObject(params) &&
         params.authMode !== "chatgpt" && params.authMode !== "chatgptAuthTokens") ||
       (notification.method === "turn/completed" && isJsonObject(params) &&
         isJsonObject(params.turn) && params.turn.error != null)

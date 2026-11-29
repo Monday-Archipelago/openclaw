@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { coercePersistedAuthProfileStore } from "./persisted-store.js";
-import { classifyScopedNativeCodex } from "./scoped-native-codex-classification.js";
+import {
+  classifyScopedNativeCodex,
+  hasScopedNativeCodexCandidateShape,
+} from "./scoped-native-codex-classification.js";
 import type { OAuthCredential } from "./types.js";
 
 const now = 1_800_000_000_000;
@@ -106,6 +109,16 @@ describe("scoped native Codex credential-side evidence", () => {
         now,
       ),
     ).toBeUndefined();
+  });
+
+  it("keeps expired and fenced native rows as denied selection markers", () => {
+    const expired = row({ expires: now });
+    const pending = createOAuthRefreshFence({ profileId, credential: row() });
+    for (const candidate of [expired, pending, createFailedOAuthRefreshFence(pending)]) {
+      expect(hasScopedNativeCodexCandidateShape(candidate)).toBe(true);
+      expect(classifyScopedNativeCodex(candidate, now)).toBeUndefined();
+    }
+    expect(hasScopedNativeCodexCandidateShape(row({ authFlow: "chatgpt-token-sharing" }))).toBe(false);
   });
 
   it("never extends canonical expiry and rejects both refresh fence states", () => {

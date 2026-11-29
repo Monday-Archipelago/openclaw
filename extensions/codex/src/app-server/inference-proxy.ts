@@ -289,7 +289,13 @@ export async function createCodexInferenceProxy(params: {
             preparedUpload.assertCurrent();
             auth?.assertCurrent();
             if (params.scopedNative) {
-              params.scopedNative.assertAuthorization(headers.authorization, headers["chatgpt-account-id"]);
+              if (nativeAuthRejected) {
+                params.scopedNative.deny();
+              }
+              params.scopedNative.assertAuthorization(
+                headers.authorization,
+                headers["chatgpt-account-id"],
+              );
             }
           };
           if (auth) {

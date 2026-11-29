@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveCodexMcpToolOverridesForAgent } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { prepareCodexAppServerAuthBinding } from "./auth-binding.js";
+import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import { resolveCodexAppServerAuthAccountCacheKey } from "./auth-bridge.js";
 import {
   resolveCodexAppServerFallbackApiKeyCacheKey,
@@ -271,6 +272,10 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
         nativeExecutionPolicy,
       },
     );
+    if (getCodexScopedNativeSnapshot(startupPreparedAuth)) {
+      // One scoped process, no auxiliary native-auth probe or native tool spawn.
+      nativeToolSurfaceEnabled = false;
+    }
     if (
       nativeToolSurfaceEnabled &&
       sandbox?.enabled &&
@@ -323,7 +328,10 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     let nativeProviderWebSearchSupport: CodexNativeWebSearchSupport;
     // The bound thread owns its established search policy, not the daemon's current
     // provider defaults. Explicit OpenClaw policy changes still pass the lifecycle checks.
-    if (isCodexResponsesOAuth(startupPreparedAuth)) {
+    if (getCodexScopedNativeSnapshot(startupPreparedAuth)) {
+      // Do not spend the single child reservation on a capability probe.
+      nativeProviderWebSearchSupport = "unsupported";
+    } else if (isCodexResponsesOAuth(startupPreparedAuth)) {
       nativeProviderWebSearchSupport = "supported";
     } else if (
       webSearchPlan.kind !== "native-hosted" ||

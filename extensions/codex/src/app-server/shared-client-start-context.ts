@@ -1,4 +1,5 @@
 import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-harness-registration";
+import { getScopedOAuthCandidate, ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import {
   bridgeCodexAppServerStartOptions,
   resolveCodexAppServerPreparedAuthProfileSnapshot,
@@ -11,6 +12,7 @@ import {
   resolveCodexAppServerAuthProfileIdForAgent,
   resolveCodexAppServerAuthProfileStore,
 } from "./auth-profile.js";
+import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import type * as codexAuth from "./auth-types.js";
 import { resolveRemainingAcquireTimeout } from "./client-startup-retry.js";
 import {
@@ -21,11 +23,13 @@ import { waitForCodexDesktopGeneration } from "./desktop-generation.js";
 import { resolveManagedCodexAppServerStartOptions } from "./managed-binary.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
 import type { CodexAppServerClientOptions } from "./shared-client-options.js";
+import { resolveScopedNativeStart } from "./scoped-native-start.js";
 import { shouldTrackDesktopGeneration } from "./shared-client-start-policy.js";
 
 export async function resolveCodexAppServerClientStartContext(
   options: CodexAppServerClientOptions | undefined,
   startedAt: number,
+  scopedNativeHome?: string,
 ) {
   const requestedStartOptions =
     options?.startOptions ??
@@ -35,6 +39,45 @@ export async function resolveCodexAppServerClientStartContext(
     (requestedStartOptions.homeScope === "user"
       ? undefined
       : resolveDefaultAgentDir(options?.config ?? {}));
+  const native = getCodexScopedNativeSnapshot(options?.preparedAuth);
+  if (native) {
+    const prepared = options?.preparedAuth;
+    if (
+      !scopedNativeHome ||
+      !agentDir ||
+      options?.authRequirement !== "subscription" ||
+      options.authProfileId !== undefined ||
+      prepared?.kind !== "profile" ||
+      getScopedOAuthCandidate(prepared.profileId)?.route !== "native-codex" ||
+      (options.authBindingFingerprint !== undefined &&
+        options.authBindingFingerprint !== native.secretFreeCacheKey) ||
+      native.secretFreeCacheKey !== native.nativeAccess.authFingerprint
+    ) {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    native.nativeAccess.assertCurrent();
+    const startOptions = await resolveScopedNativeStart(requestedStartOptions, scopedNativeHome);
+    native.nativeAccess.assertCurrent();
+    const preparedAuth: codexAuth.CodexAppServerResolvedPreparedAuth = {
+      ...prepared,
+      snapshot: native,
+    };
+    return {
+      agentDir,
+      usesNativeAuth: false,
+      authProfileId: prepared.profileId,
+      authProfileStore: prepared.store,
+      requestedStartOptions,
+      preparedAuth,
+      authRequirement: "subscription" as const,
+      startOptions,
+      pluginConfig: options.pluginConfig,
+      desktopGeneration: undefined,
+    };
+  }
+  if (scopedNativeHome || getScopedOAuthCandidate(options?.authProfileId ?? undefined)?.route === "native-codex") {
+    throw new ScopedOAuthDelegationError("unusable");
+  }
   const desktopGeneration = shouldTrackDesktopGeneration(
     requestedStartOptions,
     options?.pluginConfig,
@@ -114,6 +157,10 @@ export async function resolveCodexAppServerClientStartContext(
           config: options?.config,
         })))
       : undefined;
+  if (preparedAuthProfileSnapshot?.inferenceAuth === "scoped-native") {
+    // The general/shared/cold acquisition may never reconstruct this route.
+    throw new ScopedOAuthDelegationError("unusable");
+  }
   if (preparedAuth?.kind === "profile" && !preparedAuthProfileSnapshot) {
     throw new CodexAppServerAuthProfileUnavailableError(
       `Prepared Codex auth profile "${preparedAuth.profileId}" is unusable. Repair or replace the selected OpenAI profile, then retry.`,

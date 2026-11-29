@@ -9,7 +9,7 @@ import {
   retainNativeSessionGenerationAuthority,
   type RetainedNativeSessionGenerationAuthority,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
-import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
+import { getScopedOAuthCandidate, resolveAgentDir, ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { prepareAgentWorkspaceAttachments } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import {
@@ -21,6 +21,7 @@ import { loadExecApprovalsReadOnlyAsync } from "openclaw/plugin-sdk/exec-approva
 import { createStageTimingTracker } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
+import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileIdForAgent,
@@ -298,14 +299,23 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       releaseBindingAuthority();
     }
   });
+  let scopedNative: ReturnType<typeof getCodexScopedNativeSnapshot>;
   const assertCurrent = () => {
     bindingAuthority.assertCurrent();
     assertModelExecutionCurrent();
+    scopedNative?.nativeAccess.assertCurrent();
   };
   const authority = bindingAuthority.withLiveness(assertCurrent);
   let startupBinding = admittedBinding;
   preDynamicStartupStages.mark("read-binding");
   const usesSupervisionConnection = startupBinding?.connectionScope === "supervision";
+  if (
+    usesSupervisionConnection &&
+    getScopedOAuthCandidate(params.runtimePlan?.auth.forwardedAuthProfileId ?? params.authProfileId)
+      ?.route === "native-codex"
+  ) {
+    throw new ScopedOAuthDelegationError("unusable");
+  }
   if (usesSupervisionConnection && isCodexResponsesOAuthRun(params)) {
     throw new Error(
       "ChatGPT subscription sharing requires an OpenClaw-owned Codex session; detach from native supervision first.",
@@ -388,6 +398,21 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     nativeAuthProfile,
     preparedAuth: startupPreparedAuth,
   } = authHandoff;
+  scopedNative = getCodexScopedNativeSnapshot(startupPreparedAuth);
+  if (scopedNative && (
+    params.oneShotCliRun !== true ||
+    params.cleanupBundleMcpOnRunEnd !== true ||
+    attemptClientFactory !== createIsolatedCodexAppServerClient ||
+    isCodexRemoteExecPlacementSandbox(sandbox) ||
+    startupBinding?.preserveNativeModel === true ||
+    preparedAuthRoute?.authRequirement !== "subscription" ||
+    preparedAuthRoute.api !== "openai-chatgpt-responses" ||
+    !["https://chatgpt.com/backend-api", "https://chatgpt.com/backend-api/codex"].includes(
+      preparedAuthRoute.baseUrl.replace(/\/+$/u, ""),
+    )
+  )) {
+    throw new ScopedOAuthDelegationError("unusable");
+  }
   const startupClientAuthProfileId =
     usesSupervisionConnection ||
     appServerHomeScope === "user" ||
@@ -467,6 +492,9 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     return withPreparedProcessEnv(trusted);
   };
   let appServer = resolveFinalAppServer(configuredAppServer, reviewerPolicyContext);
+  if (scopedNative && (appServer.connectionClass !== "local-loopback" || appServer.remoteWorkspaceRoot || computerUseConfig.enabled)) {
+    throw new ScopedOAuthDelegationError("unusable");
+  }
   preDynamicStartupStages.mark("app-server-policy");
   preDynamicStartupStages.mark("native-hook-relay");
   const terminalState = {

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { CodexScopedNativeSnapshot } from "./auth-types.js";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { coerceErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
@@ -156,7 +157,13 @@ export class CodexAppServerClient {
   private readonly instanceId = randomUUID();
   private readonly child: CodexAppServerTransport;
   private readonly closeMessageReader: () => void;
-  private readonly decoder = new CodexAppServerMessageDecoder(logCodexAppServerParseFailure);
+  private readonly decoder = new CodexAppServerMessageDecoder((value, error, fragments) => {
+    if (this.scopedNativeAcquisition) {
+      this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+      return;
+    }
+    logCodexAppServerParseFailure(value, error, fragments);
+  });
   private readonly catalogWorker = new CodexCatalogWorker();
   private catalogWorkerClosed: Promise<void> | undefined;
   private serverRequestsClosed: Promise<void> | undefined;
@@ -181,12 +188,70 @@ export class CodexAppServerClient {
   private privateStderrPending = "";
   // Set only for the dedicated external-auth client; ordinary clients are unchanged.
   private scopedExternalAuthAuthority?: () => void;
+  private scopedNativeAcquisition?: CodexScopedNativeSnapshot["nativeAccess"];
+  private scopedNativeRoute?: string;
+
+  /** Only the exclusive, scope-reserved managed acquisition binds this client. */
+  bindScopedNativeAcquisition(access: CodexScopedNativeSnapshot["nativeAccess"]): void {
+    if (this.scopedNativeAcquisition || this.initialized || this.closed) {
+      throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+    }
+    access.assertCurrent();
+    this.scopedNativeAcquisition = access;
+  }
+
+  isScopedNativeAcquisition(access: CodexScopedNativeSnapshot["nativeAccess"]): boolean {
+    return !this.closed && this.scopedNativeAcquisition === access;
+  }
+
+  assertScopedNativeAuthority(): void {
+    if (!this.scopedNativeAcquisition) {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    try {
+      this.scopedNativeAcquisition.assertCurrent();
+      if (this.closed) {
+        throw this.closeError;
+      }
+    } catch (error) {
+      throw this.retireScopedExternalAuth(error);
+    }
+  }
+
+  bindScopedNativeInferenceRoute(url: string): void {
+    this.assertScopedNativeAuthority();
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" ||
+      (this.scopedNativeRoute && this.scopedNativeRoute !== url)) {
+      throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+    }
+    this.scopedNativeRoute = url;
+  }
+
+  private rejectScopedNativeEcho(value: string): boolean {
+    if (!this.scopedNativeAcquisition) {
+      return false;
+    }
+    try {
+      this.assertScopedNativeAuthority();
+      if (!this.scopedNativeAcquisition.containsAccess(value)) {
+        return false;
+      }
+    } catch {
+      // Authority loss is terminal even during unsolicited native output.
+    }
+    this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+    return true;
+  }
 
   private constructor(child: CodexAppServerTransport) {
     this.child = child;
     this.closeMessageReader = listenCodexAppServerLines(
       child.stdout,
       (line) => {
+        if (this.scopedNativeAcquisition && this.rejectScopedNativeEcho(line.toString("utf8"))) {
+          return;
+        }
         const route =
           this.catalogWorker.continuation ??
           (this.decoder.hasPending ? undefined : readCodexCatalogDecodeRoute(line));
@@ -199,6 +264,10 @@ export class CodexAppServerClient {
     );
     child.stdout.on("error", (error) => this.closeWithError(toStringifiedError(error)));
     observeCodexAppServerStderr(child.stderr, (chunk) => {
+      // Scoped external auth never exports raw native stderr/diagnostics.
+      if (this.scopedNativeAcquisition) {
+        return "";
+      }
       const text = this.redactPrivateStderr(chunk);
       this.stderrTail = appendBoundedTail(this.stderrTail, text, CODEX_APP_SERVER_STDERR_TAIL_MAX);
       return text;
@@ -369,6 +438,9 @@ export class CodexAppServerClient {
       return Promise.reject(this.closeError ?? new Error("codex app-server client is closed"));
     }
     if (options.signal?.aborted) {
+      if (this.scopedNativeAcquisition) {
+        return Promise.reject(this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable")));
+      }
       return Promise.reject(
         new CodexAppServerLocalRequestCancellationError(
           method,
@@ -438,6 +510,7 @@ export class CodexAppServerClient {
 
   private assertScopedExternalAuthCurrent(): void {
     try {
+      this.scopedNativeAcquisition?.assertCurrent();
       this.scopedExternalAuthAuthority?.();
     } catch (error) {
       throw this.retireScopedExternalAuth(error);
@@ -454,6 +527,9 @@ export class CodexAppServerClient {
         throw new ScopedOAuthDelegationError("unusable");
       }
       this.assertScopedExternalAuthCurrent();
+      if (this.scopedNativeAcquisition) {
+        this.assertScopedNativeRequestRoute(method, params);
+      }
       const result = await this.requestOnce<T>(
         method,
         params,
@@ -462,6 +538,9 @@ export class CodexAppServerClient {
           assertCurrent: () => {
             options.assertCurrent?.();
             this.assertScopedExternalAuthCurrent();
+            if (this.scopedNativeAcquisition) {
+              this.assertScopedNativeRequestRoute(method, params);
+            }
           },
         },
         1,
@@ -470,6 +549,42 @@ export class CodexAppServerClient {
       return result;
     } catch (error) {
       throw this.retireScopedExternalAuth(error);
+    }
+  }
+
+  private assertScopedNativeRequestRoute(method: string, params: unknown): void {
+    const value = isJsonObject(params) ? params : {};
+    if (
+      method === "config/value/write" ||
+      method === "config/batchWrite" ||
+      (method === "account/read" && value.refreshToken === true) ||
+      (method.startsWith("account/") && method !== "account/read" && method !== "account/rateLimits/read")
+    ) {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    if (value.modelProvider != null && value.modelProvider !== "openai") {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    const config = isJsonObject(value.config) ? value.config : {};
+    if (
+      (config.model_provider != null && config.model_provider !== "openai") ||
+      config.model_providers != null ||
+      config.chatgpt_base_url != null ||
+      (config.openai_base_url != null && config.openai_base_url !== this.scopedNativeRoute) ||
+      Object.keys(config).some((key) => key.startsWith("model_providers.")) ||
+      config["features.respect_system_proxy"] === true ||
+      (isJsonObject(config.features) && config.features.respect_system_proxy === true)
+    ) {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    if (
+      ["thread/start", "thread/resume", "thread/fork"].includes(method) &&
+      (!this.scopedNativeRoute || config.openai_base_url !== this.scopedNativeRoute)
+    ) {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    if (method.startsWith("turn/") && !this.scopedNativeRoute) {
+      throw new ScopedOAuthDelegationError("unusable");
     }
   }
 
@@ -649,7 +764,7 @@ export class CodexAppServerClient {
     const [result] = await Promise.all([
       closeCodexAppServerTransportAndWait(this.child, {
         ...options,
-        gracefulExit: Boolean(this.child.pid) && !this.nativeExecutionObserved,
+        gracefulExit: !this.scopedNativeAcquisition && Boolean(this.child.pid) && !this.nativeExecutionObserved,
       }),
       this.waitForCloseWork(),
     ]);
@@ -677,6 +792,9 @@ export class CodexAppServerClient {
     onNativeExecution: () => {
       this.nativeExecutionObserved = true;
     },
+    sanitizeError: (error) => this.scopedNativeAcquisition
+      ? new ScopedOAuthDelegationError("unusable")
+      : error,
   });
 
   /** Protect private loopback route capabilities before native diagnostics can mention them. */
@@ -711,6 +829,9 @@ export class CodexAppServerClient {
     if (this.closed || !parsed || typeof parsed !== "object") {
       return;
     }
+    if (this.scopedNativeAcquisition && this.rejectScopedNativeEcho(JSON.stringify(parsed))) {
+      return;
+    }
     const message = parsed as RpcMessage;
     if (isRpcResponse(message)) {
       this.nativeExecutionObserved =
@@ -727,7 +848,8 @@ export class CodexAppServerClient {
     }
     if ("id" in message && message.id !== undefined) {
       if (
-        this.scopedExternalAuthAuthority && message.method === "account/chatgptAuthTokens/refresh"
+        (this.scopedExternalAuthAuthority || this.scopedNativeAcquisition) &&
+        message.method === "account/chatgptAuthTokens/refresh"
       ) {
         // Denial alone can trigger another callback. Retire admission synchronously
         // before the ordinary refresh handler can see this request.
@@ -742,6 +864,7 @@ export class CodexAppServerClient {
         }
         return;
       }
+      this.assertScopedExternalAuthCurrent();
       void this.serverRequests.handle({
         id: message.id,
         method: message.method,
@@ -760,6 +883,10 @@ export class CodexAppServerClient {
     if (!decoded || this.closed) {
       return;
     }
+    if (this.scopedNativeAcquisition && (decoded.failures.length || decoded.projectionError)) {
+      this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+      return;
+    }
     for (const failure of decoded.failures) {
       logCodexAppServerParseFailure(failure.value, failure.error, failure.fragmentCount);
     }
@@ -772,6 +899,16 @@ export class CodexAppServerClient {
 
   private handleNotification(notification: CodexServerNotification): void {
     const params = notification.params;
+    if (this.scopedNativeAcquisition && (
+      notification.method === "error" ||
+      (notification.method === "account/updated" && isJsonObject(params) &&
+        params.authMode !== "chatgpt" && params.authMode !== "chatgptAuthTokens") ||
+      (notification.method === "turn/completed" && isJsonObject(params) &&
+        isJsonObject(params.turn) && params.turn.error != null)
+    )) {
+      this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+      return;
+    }
     if (notification.method === "serverRequest/resolved") {
       this.serverRequests.resolve(params);
     }
@@ -795,11 +932,15 @@ export class CodexAppServerClient {
   }
 
   private closeWithError(error: Error): void {
+    if (this.scopedNativeAcquisition && !(error instanceof ScopedOAuthDelegationError)) {
+      error = new ScopedOAuthDelegationError("unusable");
+    }
     if (this.markClosed(error)) {
       closeCodexAppServerTransport(this.child, {
         drainStdio: !this.initialized && this.child.startupFailure !== undefined,
         gracefulExit:
-          !this.scopedExternalAuthAuthority && Boolean(this.child.pid) && !this.nativeExecutionObserved,
+          !this.scopedNativeAcquisition && !this.scopedExternalAuthAuthority &&
+          Boolean(this.child.pid) && !this.nativeExecutionObserved,
       });
     }
   }

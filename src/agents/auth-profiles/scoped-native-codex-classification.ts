@@ -14,6 +14,27 @@ export type ScopedNativeCodexRouting = Readonly<{
 }>;
 
 /**
+ * Candidate routing marker only, including rows whose access is expired or fenced.
+ * No positive native authority follows from absence of conflicting metadata.
+ */
+export function hasScopedNativeCodexCandidateShape(credential: AuthProfileCredential): boolean {
+  return (
+    credential.type === "oauth" &&
+    credential.provider === "openai" &&
+    credential.authFlow === undefined &&
+    credential.issuer === undefined &&
+    credential.tokenEndpoint === undefined &&
+    credential.deviceAuthorizationEndpoint === undefined &&
+    credential.clientId === undefined &&
+    credential.authorizationScope === undefined &&
+    credential.grantedScope === undefined &&
+    credential.enterpriseUrl === undefined &&
+    credential.projectId === undefined &&
+    credential.oauthRef === undefined
+  );
+}
+
+/**
  * Credential-side evidence only. The caller must establish canonical shared
  * state-db ownership, live Gateway generation and the pinned subscription
  * route independently. Never use this as a general OAuth admission predicate.
@@ -25,17 +46,7 @@ export function classifyScopedNativeCodex(
 ): ScopedNativeCodexRouting | undefined {
   if (
     credential.type !== "oauth" ||
-    credential.provider !== "openai" ||
-    credential.authFlow !== undefined ||
-    credential.issuer !== undefined ||
-    credential.tokenEndpoint !== undefined ||
-    credential.deviceAuthorizationEndpoint !== undefined ||
-    credential.clientId !== undefined ||
-    credential.authorizationScope !== undefined ||
-    credential.grantedScope !== undefined ||
-    credential.enterpriseUrl !== undefined ||
-    credential.projectId !== undefined ||
-    credential.oauthRef !== undefined ||
+    !hasScopedNativeCodexCandidateShape(credential) ||
     credential.setup !== undefined ||
     credential.copyToAgents === false ||
     isOAuthRefreshFence(credential) ||

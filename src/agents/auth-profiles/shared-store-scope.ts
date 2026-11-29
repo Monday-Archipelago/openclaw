@@ -16,6 +16,7 @@ import {
   fingerprintScopedOAuthGeneration,
   readScopedOAuthAuthority,
 } from "./scoped-oauth-authority.js";
+import { hasScopedNativeCodexCandidateShape } from "./scoped-native-codex-classification.js";
 import { recoverScopedOAuthAuthFlow } from "./scoped-oauth-classification.js";
 import {
   createScopedOAuthDelegation,
@@ -56,13 +57,14 @@ export async function prepareScopedSharedAuthProfileStore(env: NodeJS.ProcessEnv
         context.admission.databasePath,
       ) ?? createEmptyAuthProfileStore();
     const candidates = Object.entries(sharedStore.profiles).flatMap(([profileId, credential]) => {
-      // Ordinary OAuth/native login flows retain their existing portability behavior.
-      // Phase A targets the existing ChatGPT token-sharing bearer transport.
+      // Native markers are not grants: projection construction must independently
+      // establish workspace/expiry and canonical authority before releasing access.
+      const native = hasScopedNativeCodexCandidateShape(credential);
       const recoveredAuthFlow = recoverScopedOAuthAuthFlow(credential);
       if (
         credential.type !== "oauth" ||
         credential.provider !== "openai" ||
-        (credential.authFlow !== "chatgpt-token-sharing" && !recoveredAuthFlow)
+        (credential.authFlow !== "chatgpt-token-sharing" && !recoveredAuthFlow && !native)
       ) {
         return [];
       }
@@ -80,6 +82,7 @@ export async function prepareScopedSharedAuthProfileStore(env: NodeJS.ProcessEnv
           profileId,
           provider: credential.provider,
           credential,
+          ...(native ? { route: "native-codex" as const } : {}),
           assertCurrent: supported
             ? captureScopedOAuthAuthorityAssertion(generation, read)
             : () => "stale" as const,

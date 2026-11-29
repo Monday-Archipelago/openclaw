@@ -12,6 +12,7 @@ import type { AuthProfileStore } from "../../auth-profiles.js";
 import { markAuthProfileSuccess } from "../../auth-profiles.js";
 import { recordRuntimeAuthMaterialization } from "../../auth-profiles/runtime-materializations.js";
 import {
+  captureScopedNativeCodexAccessForProfile,
   getScopedOAuthCandidate,
   resolveScopedOAuthAccessForProfile,
 } from "../../auth-profiles/runtime-scope.js";
@@ -106,9 +107,26 @@ export function reportEmbeddedRunSuccessfulAuthBinding(input: {
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
 }): void {
   const delegated = getScopedOAuthCandidate(input.profileId);
+  const native =
+    delegated?.route === "native-codex" && input.profileId
+      ? captureScopedNativeCodexAccessForProfile(input.profileId)
+      : undefined;
+  if (
+    native &&
+    (!input.pluginHarnessOwnsTransport ||
+      !input.pluginHarnessOwnsAuthBootstrap ||
+      input.agentHarnessId !== "codex" ||
+      input.provider !== "openai" ||
+      input.modelApi !== "openai-chatgpt-responses" ||
+      input.attempt.authBindingFingerprint !== native.authFingerprint)
+  ) {
+    throw new ScopedOAuthDelegationError("key-domain-mismatch");
+  }
   const projection =
-    delegated && input.profileId ? resolveScopedOAuthAccessForProfile(input.profileId) : undefined;
-  if (delegated && (!projection || projection.provider !== input.provider)) {
+    delegated && !native && input.profileId
+      ? resolveScopedOAuthAccessForProfile(input.profileId)
+      : undefined;
+  if (delegated && !native && (!projection || projection.provider !== input.provider)) {
     throw new ScopedOAuthDelegationError("unusable");
   }
   if (projection) {
@@ -131,6 +149,7 @@ export function reportEmbeddedRunSuccessfulAuthBinding(input: {
     !delegated && input.profileId ? input.profileStore.profiles[input.profileId] : undefined;
   const pluginHarnessApiKeyInfo = resolvePluginHarnessApiKeyInfo(input);
   const authFingerprint =
+    native?.authFingerprint ??
     projection?.authFingerprint ??
     (credential &&
     input.profileId &&

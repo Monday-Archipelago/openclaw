@@ -320,6 +320,9 @@ export function captureScopedNativeCodexAccess(
     },
     // Only the dedicated native transport calls this at its admitted physical write.
     readAccessAtWrite: () => resolve().projection.access,
+    // Let the dedicated client reject accidental token echoes without taking
+    // another bearer copy or retaining it in a diagnostic redaction registry.
+    containsAccess: (text: string) => text.includes(resolve().projection.access),
     reserveRetirement: (retire: () => Promise<void>) =>
       registerScopedOAuthRetirement(scope, selection, retire),
   });

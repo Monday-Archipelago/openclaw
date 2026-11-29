@@ -8,6 +8,7 @@ import {
   ensureAuthProfileStoreAsync,
   resolveAuthProfileOrder,
 } from "openclaw/plugin-sdk/provider-auth";
+import { captureScopedNativeCodexAccessForProfile, getScopedOAuthCandidate } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveProviderIdForAuth } from "openclaw/plugin-sdk/provider-auth-aliases";
 import {
   createCodexAuthProfileSelection,
@@ -56,6 +57,10 @@ export async function isCodexAppServerNativeAuthProfile(
   const authProfileId = lookup.authProfileId?.trim();
   if (!authProfileId) {
     return false;
+  }
+  if (getScopedOAuthCandidate(authProfileId)?.route === "native-codex") {
+    captureScopedNativeCodexAccessForProfile(authProfileId).assertCurrent();
+    return true;
   }
   try {
     const store =

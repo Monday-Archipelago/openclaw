@@ -9,6 +9,7 @@ import {
   resolveDefaultAgentDir,
 } from "openclaw/plugin-sdk/agent-harness-registration";
 import {
+  captureScopedNativeCodexAccessForProfile,
   getScopedOAuthCandidate,
   reportScopedOAuthRuntimeDiagnostic,
   resolveScopedOAuthAccessForProfile,
@@ -54,6 +55,7 @@ import {
   withClearedEnvironmentVariables,
   withManagedCodexAuthStore,
 } from "./auth-start-options.js";
+import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import type {
   CodexAppServerAuthRequirement,
   CodexAppServerAuthHandoff,
@@ -207,7 +209,8 @@ async function resolveCodexAppServerAuthProfile(params: CodexAppServerAuthProfil
 
 function resolveScopedCodexProjection(profileId: string | undefined) {
   reportScopedOAuthRuntimeDiagnostic("codex", { selectedProfile: profileId });
-  if (!profileId || !getScopedOAuthCandidate(profileId)) {
+  const candidate = getScopedOAuthCandidate(profileId);
+  if (!profileId || !candidate || candidate.route === "native-codex") {
     return undefined;
   }
   const projection = resolveScopedOAuthAccessForProfile(profileId);
@@ -225,6 +228,16 @@ function resolveScopedCodexProjection(profileId: string | undefined) {
 export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
   params: CodexAppServerAuthProfileLookup,
 ): Promise<CodexAppServerPreparedAuthProfileSnapshot | undefined> {
+  if (params.authProfileId && getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex") {
+    const nativeAccess = captureScopedNativeCodexAccessForProfile(params.authProfileId);
+    return Object.freeze({
+      inferenceAuth: "scoped-native" as const,
+      scopedOAuthDelegation: true as const,
+      secretFreeCacheKey: nativeAccess.authFingerprint,
+      chatgptAccountId: nativeAccess.routing.accountId,
+      nativeAccess,
+    });
+  }
   const delegated = resolveScopedCodexProjection(params.authProfileId);
   if (delegated) {
     return {
@@ -312,6 +325,22 @@ export async function resolveCodexAppServerPreparedAuthHandoff(params: {
   const selectedCredential = params.authProfileId
     ? params.authProfileStore.profiles[params.authProfileId]
     : undefined;
+  if (params.authProfileId && getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex") {
+    if (usesNativeHome || params.requirePreparedAuth || params.authRequirement !== "subscription") {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    const snapshot = await resolveCodexAppServerPreparedAuthProfileSnapshot(params);
+    if (snapshot?.inferenceAuth !== "scoped-native") {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    const store = structuredClone(params.authProfileStore);
+    delete store.profiles[params.authProfileId];
+    return {
+      authProfileId: params.authProfileId,
+      nativeAuthProfile: true,
+      preparedAuth: { kind: "profile" as const, profileId: params.authProfileId, store, snapshot },
+    };
+  }
   const delegated = resolveScopedCodexProjection(params.authProfileId);
   if (delegated || isCodexResponsesOAuthCredential(selectedCredential)) {
     if (usesNativeHome || params.requirePreparedAuth || params.authRequirement !== "api-key") {
@@ -405,6 +434,9 @@ export async function resolveCodexAppServerPreparedAuthHandoff(params: {
 export async function resolveCodexAppServerAuthAccountCacheKey(
   params: CodexAppServerAuthProfileLookup,
 ): Promise<string | undefined> {
+  if (params.authProfileId && getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex") {
+    return captureScopedNativeCodexAccessForProfile(params.authProfileId).authFingerprint;
+  }
   const delegated = resolveScopedCodexProjection(params.authProfileId);
   if (delegated) {
     return delegated.authFingerprint;
@@ -685,6 +717,43 @@ export async function applyCodexAppServerAuthProfile(params: {
     write();
   };
   params.assertCurrent?.();
+  const native = getCodexScopedNativeSnapshot(params.preparedAuth);
+  if (native) {
+    // The dedicated acquisition owner must establish the physical route and
+    // reserve retirement before this function can materialize the login.
+    if (
+      !params.client.isScopedNativeAcquisition(native.nativeAccess) ||
+      params.authRequirement !== "subscription" ||
+      params.startOptions?.transport !== "stdio" ||
+      params.startOptions.homeScope !== "agent"
+    ) {
+      throw new ScopedOAuthDelegationError("unusable");
+    }
+    const assertCurrent = () => {
+      params.assertCurrent?.();
+      native.nativeAccess.assertCurrent();
+      if (native.chatgptAccountId !== native.nativeAccess.routing.accountId) {
+        throw new ScopedOAuthDelegationError("key-domain-mismatch");
+      }
+    };
+    await params.client.requestScopedExternalAuth(
+      () => ({
+        type: "chatgptAuthTokens",
+        accessToken: native.nativeAccess.readAccessAtWrite(),
+        chatgptAccountId: native.chatgptAccountId,
+        chatgptPlanType: native.nativeAccess.routing.chatgptPlanType ?? null,
+      }),
+      { assertCurrent, withCurrent },
+    );
+    assertCurrent();
+    await assertNativeCodexAccountMatchesRoute(params.client, "subscription", assertCurrent, withCurrent);
+    assertCurrent();
+    // Scoped auth never enters the ordinary refresh handoff/cache.
+    return undefined;
+  }
+  if (getScopedOAuthCandidate(params.authProfileId ?? undefined)?.route === "native-codex") {
+    throw new ScopedOAuthDelegationError("unusable");
+  }
   if (!params.preparedAuth && params.authProfileId === null) {
     await assertNativeCodexAccountMatchesRoute(
       params.client,

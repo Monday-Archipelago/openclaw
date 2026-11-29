@@ -240,7 +240,11 @@ function resolveProfile(
     profileId,
     provider: delegated?.provider ?? credential?.provider ?? configured?.provider,
     mode: delegated ? "oauth" : (credential?.type ?? configured?.mode),
-    ...(authFlow ? { authFlow, authRequirement: policy?.authRequirement } : {}),
+    ...(delegated?.route === "native-codex"
+      ? { authRequirement: "subscription" as const }
+      : authFlow
+        ? { authFlow, authRequirement: policy?.authRequirement }
+        : {}),
     // Runtime materialization owns secret readiness; only proven-invalid facts are terminal here.
     readiness:
       policy?.compatible === false || (availability === false && !pendingOAuthRefresh)

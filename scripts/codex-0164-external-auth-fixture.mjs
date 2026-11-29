@@ -1,0 +1,479 @@
+#!/usr/bin/env node
+
+// Adapted from Monday-claw's source handoff, PR #4 comment 7262400883.
+// Original experiment: comment 7262043124. This adapted version is not yet run.
+// Explicit Linux-only experiment; do not run against a live Gateway or user home.
+// From the repository root, with the pinned dependency installed:
+//   unshare --user --map-root-user --net sh -c 'ip link set lo up && node scripts/codex-0164-external-auth-fixture.mjs'
+// Refuse to run with a non-loopback interface. No host auth environment is inherited.
+// Requires Linux /proc, strace, ip, Node, and @openai/codex@0.164.0.
+
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdtemp, mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+
+const PIN = "0.164.0";
+const TIMEOUT_MS = 15_000;
+const MAX_LINE = 8 * 1024 * 1024;
+
+async function bounded(promise, ms = TIMEOUT_MS) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("fixture deadline")), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function assertLoopbackOnly() {
+  const interfaces = (await readFile("/proc/net/dev", "utf8"))
+    .split("\n")
+    .filter((line) => line.includes(":"))
+    .map((line) => line.split(":")[0].trim());
+  if (interfaces.length !== 1 || interfaces[0] !== "lo") {
+    throw new Error("fixture requires a disposable loopback-only network namespace");
+  }
+}
+
+async function groupMembers(pgid) {
+  const pids = (await readdir("/proc")).filter((name) => /^\d+$/u.test(name));
+  const members = await Promise.all(
+    pids.map(async (pid) => {
+      try {
+        const value = await readFile("/proc/" + pid + "/stat", "utf8");
+        // comm is parenthesized and may include spaces or closing parentheses.
+        const fields = value.slice(value.lastIndexOf(")") + 2).split(" ");
+        return Number(fields[2]) === pgid ? Number(pid) : undefined;
+      } catch (error) {
+        if (error?.code === "ENOENT" || error?.code === "ESRCH") {
+          return undefined;
+        }
+        throw error;
+      }
+    }),
+  );
+  return members.filter((pid) => pid !== undefined);
+}
+
+async function filesUnder(root) {
+  const files = [];
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    const path = join(root, entry.name);
+    // Do not follow links to host files.
+    const info = await lstat(path);
+    if (info.isDirectory()) {
+      files.push(...(await filesUnder(path)));
+    } else if (info.isFile()) {
+      files.push(path);
+    } else if (info.isSymbolicLink()) {
+      throw new Error("unexpected link in fixture home");
+    }
+  }
+  return files;
+}
+
+function scanner(secrets) {
+  let found = false;
+  let tail = "";
+  const max = Math.max(...secrets.map((value) => value.length));
+  return {
+    push(chunk) {
+      const value = tail + chunk;
+      found ||= secrets.some((secret) => value.includes(secret));
+      tail = value.slice(-(max - 1));
+    },
+    found: () => found,
+  };
+}
+
+async function main() {
+  if (process.platform !== "linux") {
+    throw new Error("fixture requires Linux");
+  }
+  await assertLoopbackOnly();
+  const require = createRequire(new URL("../extensions/codex/package.json", import.meta.url));
+  const codex = require.resolve("@openai/codex/bin/codex.js");
+  const manifest = JSON.parse(await readFile(join(dirname(codex), "..", "package.json"), "utf8"));
+  if (manifest.name !== "@openai/codex" || manifest.version !== PIN) {
+    throw new Error("fixture requires the exact pinned Codex package");
+  }
+
+  const root = await mkdtemp(join(tmpdir(), "codex-external-auth-0164-"));
+  const home = join(root, "home");
+  const codexHome = join(root, "codex");
+  const runtime = join(root, "runtime");
+  const tracePath = join(root, "connect.trace");
+  const accountId = "synthetic-workspace";
+  const canary = "SYNTHETIC_EXTERNAL_AUTH_" + randomUUID();
+  const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const accessToken = [
+    b64({ alg: "none", typ: "JWT" }),
+    b64({
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      email: "fixture@example.invalid",
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: accountId,
+        chatgpt_plan_type: "pro",
+      },
+      fixture: canary,
+    }),
+    "fixture",
+  ].join(".");
+  const secrets = [accessToken, canary];
+  const outputScan = scanner(secrets);
+  const pending = new Map();
+  let child;
+  let closed;
+  let closeResult;
+  let nextId = 1;
+  let stdoutBuffer = "";
+  let refreshCount = 0;
+  let refreshReason;
+  let retiredOnRefresh = false;
+  let protocolFailure = false;
+  let localStubRequestCount = 0;
+  let independentOauthRefreshObserved = false;
+  let terminateTimer;
+
+  const server = createServer((req, res) => {
+    localStubRequestCount += 1;
+    independentOauthRefreshObserved ||= Boolean(req.url?.includes("oauth/token"));
+    req.resume();
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "synthetic unauthorized" } }));
+  });
+
+  function signalGroup(signal) {
+    if (!child?.pid) {
+      return;
+    }
+    try {
+      process.kill(-child.pid, signal);
+    } catch (error) {
+      if (error?.code !== "ESRCH") {
+        protocolFailure = true;
+      }
+    }
+  }
+
+  function rejectPending() {
+    for (const waiter of pending.values()) {
+      waiter.reject(new Error("fixture transport closed"));
+    }
+    pending.clear();
+  }
+
+  function send(frame) {
+    child.stdin.write(JSON.stringify(frame) + "\n");
+  }
+
+  async function request(method, params) {
+    const id = nextId++;
+    const result = new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+    });
+    try {
+      send({ id, method, params });
+      return await bounded(result);
+    } finally {
+      pending.delete(id);
+    }
+  }
+
+  async function retireGroup() {
+    if (!child?.pid) {
+      return;
+    }
+    if (closeResult === undefined || (await groupMembers(child.pid)).length > 0) {
+      signalGroup("SIGTERM");
+    }
+    if (closed) {
+      try {
+        await bounded(closed, 5_000);
+      } catch {
+        signalGroup("SIGKILL");
+        await bounded(closed, 5_000);
+      }
+    }
+    if ((await groupMembers(child.pid)).length > 0) {
+      signalGroup("SIGKILL");
+      const deadline = Date.now() + 5_000;
+      while ((await groupMembers(child.pid)).length && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    if ((await groupMembers(child.pid)).length > 0) {
+      throw new Error("fixture process cleanup unconfirmed");
+    }
+  }
+
+  try {
+    await Promise.all([home, codexHome, runtime].map((path) => mkdir(path, { mode: 0o700 })));
+    await bounded(
+      new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      }),
+    );
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("fixture server did not bind");
+    }
+    const baseUrl = "http://127.0.0.1:" + address.port;
+    child = spawn(
+      "/usr/bin/strace",
+      [
+        "-f",
+        "-qq",
+        "-s",
+        "65536",
+        "-e",
+        "trace=connect,execve,execveat",
+        "-o",
+        tracePath,
+        process.execPath,
+        codex,
+        "app-server",
+        "--stdio",
+        "-c",
+        "chatgpt_base_url=" + JSON.stringify(baseUrl),
+        "-c",
+        'model="gpt-5.1-codex-mini"',
+        "-c",
+        "features.responses_websockets=false",
+        "-c",
+        "features.skills=false",
+        "-c",
+        "analytics.enabled=false",
+      ],
+      {
+        detached: true,
+        cwd: root,
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: home,
+          CODEX_HOME: codexHome,
+          TMPDIR: runtime,
+          XDG_CONFIG_HOME: join(home, ".config"),
+          XDG_CACHE_HOME: join(home, ".cache"),
+          XDG_DATA_HOME: join(home, ".local", "share"),
+          XDG_STATE_HOME: join(home, ".local", "state"),
+          XDG_RUNTIME_DIR: runtime,
+          HTTP_PROXY: baseUrl,
+          HTTPS_PROXY: baseUrl,
+          ALL_PROXY: baseUrl,
+          NO_PROXY: "127.0.0.1,localhost",
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    closed = new Promise((resolve) => {
+      child.once("close", (code, signal) => {
+        closeResult = { code, signal };
+        rejectPending();
+        resolve(closeResult);
+      });
+    });
+    child.on("error", () => {
+      protocolFailure = true;
+      rejectPending();
+    });
+    child.stdin.on("error", () => {
+      if (!retiredOnRefresh) {
+        protocolFailure = true;
+      }
+      rejectPending();
+    });
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    const stderrScan = scanner(secrets);
+    child.stderr.on("data", (chunk) => stderrScan.push(chunk));
+    child.stdout.on("data", (chunk) => {
+      // Scan the complete stream before consuming any JSON-RPC frames.
+      outputScan.push(chunk);
+      stdoutBuffer += chunk;
+      if (stdoutBuffer.length > MAX_LINE) {
+        protocolFailure = true;
+        signalGroup("SIGTERM");
+        return;
+      }
+      for (;;) {
+        const newline = stdoutBuffer.indexOf("\n");
+        if (newline < 0) {
+          break;
+        }
+        const line = stdoutBuffer.slice(0, newline);
+        stdoutBuffer = stdoutBuffer.slice(newline + 1);
+        let frame;
+        try {
+          frame = JSON.parse(line);
+        } catch {
+          protocolFailure = true;
+          continue;
+        }
+        if (frame?.method === "account/chatgptAuthTokens/refresh" && frame.id !== undefined) {
+          refreshCount += 1;
+          refreshReason = frame.params?.reason === "unauthorized" ? "unauthorized" : "other";
+          if (!retiredOnRefresh) {
+            retiredOnRefresh = true;
+            send({ id: frame.id, error: { code: -32603, message: "fixture denied refresh" } });
+            // Match the original process experiment: denial plus immediate group retirement.
+            terminateTimer = setTimeout(() => signalGroup("SIGTERM"), 100);
+          }
+          continue;
+        }
+        const waiter = pending.get(frame?.id);
+        if (waiter) {
+          pending.delete(frame.id);
+          if (frame.error) {
+            waiter.reject(new Error("fixture RPC denied"));
+          } else {
+            waiter.resolve(frame.result);
+          }
+        }
+      }
+    });
+
+    const initialize = await request("initialize", {
+      clientInfo: { name: "openclaw-fixture", title: "OpenClaw fixture", version: "0" },
+      capabilities: { experimentalApi: true },
+    });
+    const reportedVersion = /^[^/]+\/(\d+\.\d+\.\d+)(?:[\s(]|$)/u.exec(
+      initialize?.userAgent ?? "",
+    )?.[1];
+    if (reportedVersion !== PIN) {
+      throw new Error("fixture app-server version mismatch");
+    }
+    send({ method: "initialized", params: {} });
+    await request("account/login/start", {
+      type: "chatgptAuthTokens",
+      accessToken,
+      chatgptAccountId: accountId,
+      chatgptPlanType: "pro",
+    });
+
+    const before = await groupMembers(child.pid);
+    let argvLeak = false;
+    for (const pid of before) {
+      // Failure to inspect a live member is not successful leakage evidence.
+      const argv = await readFile("/proc/" + pid + "/cmdline");
+      argvLeak ||= secrets.some((secret) => argv.includes(secret));
+    }
+
+    try {
+      const started = await request("thread/start", {
+        cwd: root,
+        model: "gpt-5.1-codex-mini",
+        approvalPolicy: "never",
+        sandbox: "read-only",
+        ephemeral: true,
+      });
+      if (!retiredOnRefresh && typeof started?.thread?.id === "string") {
+        await request("turn/start", {
+          threadId: started.thread.id,
+          input: [{ type: "text", text: "Return one synthetic word." }],
+        });
+      }
+    } catch (error) {
+      if (!retiredOnRefresh) {
+        throw error;
+      }
+    }
+
+    const deadline = Date.now() + 20_000;
+    while (!retiredOnRefresh && closeResult === undefined && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (retiredOnRefresh) {
+      // Prove the callback-triggered shutdown before any finally cleanup.
+      await bounded(closed, 5_000);
+    }
+    const terminalDenialObserved = retiredOnRefresh && closeResult !== undefined;
+    await retireGroup();
+    const files = await filesUnder(root);
+    let persistedCanary = false;
+    for (const path of files) {
+      const bytes = await readFile(path);
+      persistedCanary ||= secrets.some((secret) => bytes.includes(secret));
+    }
+    const trace = await readFile(tracePath, "utf8");
+    const nonLoopbackNetworkObserved = trace
+      .split("\n")
+      .filter((line) => line.includes("AF_INET"))
+      .some(
+        (line) =>
+          !line.includes('inet_addr("127.0.0.1")') &&
+          !line.includes('inet_pton(AF_INET6, "::1"'),
+      );
+    const result = {
+      appServerVersion: reportedVersion,
+      refreshCallbackReached: refreshCount > 0,
+      refreshCallbackCount: refreshCount,
+      refreshReason: refreshReason ?? "none",
+      terminalDenialObserved,
+      localStubRequestCount,
+      independentOauthRefreshObserved,
+      nonLoopbackNetworkObserved,
+      traceObserved: trace.includes("connect("),
+      tokenInArgv: argvLeak,
+      tokenInChildOutput: outputScan.found() || stderrScan.found(),
+      tokenPersistedUnderIsolatedHome: persistedCanary,
+      childExited: closeResult !== undefined,
+      descendantsGone: (await groupMembers(child.pid)).length === 0,
+      authJsonPresent: files.some((path) => path.endsWith("/auth.json")),
+      configTomlPresent: files.some((path) => path.endsWith("/config.toml")),
+      protocolFailure,
+    };
+    console.log(JSON.stringify(result, null, 2));
+    return (
+      result.appServerVersion === PIN &&
+      result.refreshCallbackReached &&
+      result.refreshCallbackCount === 1 &&
+      result.refreshReason === "unauthorized" &&
+      result.terminalDenialObserved &&
+      result.localStubRequestCount > 0 &&
+      result.traceObserved &&
+      !result.independentOauthRefreshObserved &&
+      !result.nonLoopbackNetworkObserved &&
+      !result.tokenInArgv &&
+      !result.tokenInChildOutput &&
+      !result.tokenPersistedUnderIsolatedHome &&
+      result.childExited &&
+      result.descendantsGone &&
+      !result.authJsonPresent &&
+      !result.configTomlPresent &&
+      !result.protocolFailure
+    );
+  } finally {
+    clearTimeout(terminateTimer);
+    rejectPending();
+    try {
+      await retireGroup();
+    } finally {
+      server.closeAllConnections();
+      if (server.listening) {
+        await bounded(new Promise((resolve) => server.close(resolve)), 5_000);
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+}
+
+try {
+  if (!(await main())) {
+    process.exitCode = 1;
+  }
+} catch {
+  // Never print raw RPC, trace, stderr, token or machine-local path on failure.
+  console.error(JSON.stringify({ fixtureCompleted: false }));
+  process.exitCode = 1;
+}

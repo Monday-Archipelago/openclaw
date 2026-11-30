@@ -15,7 +15,7 @@ import {
   type ScopedOAuthDelegation,
   type ScopedOAuthDelegationReason,
 } from "./scoped-oauth-delegation.js";
-import type { OAuthCredential } from "./types.js";
+import type { AuthProfileCredential, OAuthCredential } from "./types.js";
 
 const selection = { profileId: "test:delegated", provider: "test-provider" };
 const now = 1_800_000_000_000;
@@ -274,6 +274,33 @@ describe("scoped OAuth delegation", () => {
     await closeScopedOAuthDelegation(scope);
     expect(retire).toHaveBeenCalledTimes(1);
     expectDenial(() => capability.readAccessAtWrite(), "key-domain-mismatch");
+  });
+
+  it("rejects canonical saved setup credentials without altering their binding material", () => {
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const row: Extract<AuthProfileCredential, { type: "oauth" }> = {
+      ...credential(),
+      setup: {
+        replacement: true,
+        modelRef: "synthetic/model",
+        configJson: "{}",
+      },
+    };
+    const before = structuredClone(row);
+    for (const route of [undefined, "native-codex"] as const) {
+      const scope = createScopedOAuthDelegation([
+        {
+          ...selection,
+          credential: row,
+          route,
+          assertCurrent: () => "current",
+        },
+      ]);
+      expect(hasScopedOAuthCandidate(scope, selection.profileId)).toBe(true);
+      expectDenial(() => resolveScopedOAuthAccess(scope, selection), "unusable");
+      expectDenial(() => resolveScopedOAuthBindingProof(scope, selection), "unusable");
+      expect(row).toEqual(before);
+    }
   });
 
   it("retains unusable native markers and does not allow SIWC into the native accessor", () => {

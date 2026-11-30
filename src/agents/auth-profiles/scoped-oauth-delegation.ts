@@ -8,7 +8,7 @@ import {
 } from "./scoped-native-codex-classification.js";
 import { recoverScopedOAuthAuthFlow } from "./scoped-oauth-classification.js";
 import { reportScopedOAuthBoundary, type ScopedOAuthBoundary } from "./scoped-oauth-diagnostic.js";
-import type { OAuthCredential } from "./types.js";
+import type { AuthProfileCredential } from "./types.js";
 
 export type ScopedOAuthDelegationReason =
   | "missing"
@@ -136,7 +136,7 @@ export function createScopedOAuthDelegation(
   candidates: readonly {
     profileId: string;
     provider: string;
-    credential?: OAuthCredential & { setup?: unknown };
+    credential?: Extract<AuthProfileCredential, { type: "oauth" }>;
     /** A canonical shared-store owner must choose this; never an ordinary resolver. */
     route?: "native-codex";
     assertCurrent: ScopedOAuthAuthorityAssertion;
@@ -170,7 +170,7 @@ export function createScopedOAuthDelegation(
       // Classification is derived internally, never accepted from a caller.
       const nativeRouting =
         route === "native-codex" && credential.setup === undefined
-          ? classifyScopedNativeCodex({ ...credential, setup: undefined })
+          ? classifyScopedNativeCodex(credential)
           : undefined;
       if (route === "native-codex" && !nativeRouting) {
         throw new ScopedOAuthDelegationError("unusable", "native-classification");

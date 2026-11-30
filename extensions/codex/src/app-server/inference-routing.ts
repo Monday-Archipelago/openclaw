@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { reportScopedOAuthBoundary, ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
+import {
+  reportScopedOAuthBoundary,
+  ScopedOAuthDelegationError,
+} from "openclaw/plugin-sdk/agent-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexScopedNativeSnapshot } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";

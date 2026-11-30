@@ -821,7 +821,9 @@ export class CodexAppServerClient {
       this.nativeExecutionObserved = true;
     },
     sanitizeError: (error) =>
-      this.scopedNativeAcquisition ? new ScopedOAuthDelegationError("unusable", "ipc-effect") : error,
+      this.scopedNativeAcquisition
+        ? new ScopedOAuthDelegationError("unusable", "ipc-effect")
+        : error,
   });
 
   /** Protect private loopback route capabilities before native diagnostics can mention them. */

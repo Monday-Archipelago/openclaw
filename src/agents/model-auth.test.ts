@@ -263,17 +263,25 @@ describe("scoped native provider readiness", () => {
       }),
     ).toString("base64url");
     let current = true;
-    const scope = createScopedOAuthDelegation([{
-      profileId, provider: "openai", route: "native-codex",
-      credential: {
-        type: "oauth", provider: "openai",
-        access: "e30." + payload + ".synthetic-signature",
-        refresh: "synthetic-refresh", accountId, expires,
+    const scope = createScopedOAuthDelegation([
+      {
+        profileId,
+        provider: "openai",
+        route: "native-codex",
+        credential: {
+          type: "oauth",
+          provider: "openai",
+          access: "e30." + payload + ".synthetic-signature",
+          refresh: "synthetic-refresh",
+          accountId,
+          expires,
+        },
+        assertCurrent: () => (current ? "current" : "stale"),
       },
-      assertCurrent: () => current ? "current" : "stale",
-    }]);
+    ]);
     const params = {
-      provider: "openai", preferredProfile: profileId,
+      provider: "openai",
+      preferredProfile: profileId,
       cfg: { auth: { order: { openai: [profileId] } } },
       store: authStore({}),
       modelApi: "openai-chatgpt-responses",
@@ -291,8 +299,9 @@ describe("scoped native provider readiness", () => {
             expect(() => resolveScopedOAuthAccessForProfile(profileId, true)).toThrow(
               expect.objectContaining({ reason: "force-refresh" }),
             );
-            await expect(hasAuth({ ...params, modelBaseUrl: "https://example.invalid" }))
-              .rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
+            await expect(
+              hasAuth({ ...params, modelBaseUrl: "https://example.invalid" }),
+            ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
             current = false;
             await expect(hasAuth(params)).rejects.toMatchObject({ reason: "stale" });
             expect(params.store.profiles).toEqual({});

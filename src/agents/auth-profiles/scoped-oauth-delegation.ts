@@ -22,7 +22,10 @@ export type ScopedOAuthDelegationReason =
 export class ScopedOAuthDelegationError extends Error {
   readonly code = "SCOPED_OAUTH_DELEGATION" as const;
 
-  constructor(readonly reason: ScopedOAuthDelegationReason, boundary: ScopedOAuthBoundary = "unspecified") {
+  constructor(
+    readonly reason: ScopedOAuthDelegationReason,
+    boundary: ScopedOAuthBoundary = "unspecified",
+  ) {
     super(
       "Gateway-owned OAuth delegation is unavailable; refresh the sign-in through its owner or retry. No credential was changed.",
     );

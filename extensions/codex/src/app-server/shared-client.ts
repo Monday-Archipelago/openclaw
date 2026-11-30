@@ -296,7 +296,7 @@ async function acquireSharedCodexAppServerClient(
   leased = false,
 ): Promise<CodexAppServerClient> {
   if (getCodexScopedNativeSnapshot(options?.preparedAuth)) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "acquisition");
   }
   const timeoutMs = options?.timeoutMs ?? 0;
   const state = getSharedCodexAppServerClientState();
@@ -505,7 +505,7 @@ export async function createIsolatedCodexAppServerClient(
     return createIsolatedCodexAppServerClientOwned(options);
   }
   if (!options?.agentDir || !options.startOptions || options.authRequirement !== "subscription") {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "acquisition");
   }
   const access = native.nativeAccess;
   const controller = new AbortController();
@@ -520,7 +520,7 @@ export async function createIsolatedCodexAppServerClient(
       if (physicalClient) {
         const result = await physicalClient.closeAndWait();
         if (!result.exited || result.cleanup === "uncertain") {
-          throw new ScopedOAuthDelegationError("unusable");
+          throw new ScopedOAuthDelegationError("unusable", "acquisition");
         }
       }
       if (root) {
@@ -567,7 +567,7 @@ export async function createIsolatedCodexAppServerClient(
     await retire();
     throw error instanceof ScopedOAuthDelegationError
       ? error
-      : new ScopedOAuthDelegationError("unusable");
+      : new ScopedOAuthDelegationError("unusable", "acquisition");
   }
 }
 
@@ -819,7 +819,7 @@ async function startInitializedCodexAppServerClientOnce(
             client.getServerVersion() !== SCOPED_NATIVE_CODEX_VERSION ||
             !client.isScopedNativeAcquisition(native.nativeAccess)
           ) {
-            throw new ScopedOAuthDelegationError("unusable");
+            throw new ScopedOAuthDelegationError("unusable", "initialize");
           }
           native.nativeAccess.assertCurrent();
         }
@@ -916,7 +916,7 @@ async function startInitializedCodexAppServerClientOnce(
         throw new Error("ChatGPT subscription sharing requires a managed local Codex process.");
       }
       if (native && !ownsInference) {
-        throw new ScopedOAuthDelegationError("unusable");
+        throw new ScopedOAuthDelegationError("unusable", "acquisition");
       }
       if (ownsInference) {
         const prepared = params.preparedAuth;

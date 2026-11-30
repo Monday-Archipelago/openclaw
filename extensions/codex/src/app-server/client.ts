@@ -159,7 +159,7 @@ export class CodexAppServerClient {
   private readonly closeMessageReader: () => void;
   private readonly decoder = new CodexAppServerMessageDecoder((value, error, fragments) => {
     if (this.scopedNativeAcquisition) {
-      this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+      this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
       return;
     }
     logCodexAppServerParseFailure(value, error, fragments);
@@ -202,7 +202,7 @@ export class CodexAppServerClient {
   /** Only the exclusive, scope-reserved managed acquisition binds this client. */
   bindScopedNativeAcquisition(access: CodexScopedNativeSnapshot["nativeAccess"]): void {
     if (this.scopedNativeAcquisition || this.initialized || this.closed) {
-      throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+      throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
     }
     access.assertCurrent();
     this.scopedNativeAcquisition = access;
@@ -214,7 +214,7 @@ export class CodexAppServerClient {
 
   assertScopedNativeAuthority(): void {
     if (!this.scopedNativeAcquisition) {
-      throw new ScopedOAuthDelegationError("unusable");
+      throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     try {
       this.scopedNativeAcquisition.assertCurrent();
@@ -227,7 +227,7 @@ export class CodexAppServerClient {
   }
 
   denyScopedNativeInference(): never {
-    throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+    throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
   }
 
   bindScopedNativeInferenceRoute(url: string): void {
@@ -238,7 +238,7 @@ export class CodexAppServerClient {
       parsed.hostname !== "127.0.0.1" ||
       (this.scopedNativeRoute && this.scopedNativeRoute !== url)
     ) {
-      throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+      throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
     }
     this.scopedNativeRoute = url;
   }
@@ -255,7 +255,7 @@ export class CodexAppServerClient {
     } catch {
       // Authority loss is terminal even during unsolicited native output.
     }
-    this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+    this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
     return true;
   }
 
@@ -455,7 +455,7 @@ export class CodexAppServerClient {
     if (options.signal?.aborted) {
       if (this.scopedNativeAcquisition) {
         return Promise.reject(
-          this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable")),
+          this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect")),
         );
       }
       return Promise.reject(
@@ -473,7 +473,7 @@ export class CodexAppServerClient {
     if (this.scopedNativeAcquisition) {
       if (method !== "initialize") {
         return Promise.reject(
-          this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable")),
+          this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect")),
         );
       }
       return this.requestScopedEffect<T>(method, params, options);
@@ -494,7 +494,7 @@ export class CodexAppServerClient {
     },
   ): Promise<void> {
     if (this.scopedExternalAuthAuthority) {
-      throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+      throw this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
     }
     this.scopedExternalAuthAuthority = options.assertCurrent;
     try {
@@ -504,7 +504,7 @@ export class CodexAppServerClient {
         } catch (error) {
           throw error instanceof ScopedOAuthDelegationError
             ? error
-            : new ScopedOAuthDelegationError("unusable");
+            : new ScopedOAuthDelegationError("unusable", "ipc-effect");
         }
       });
       this.assertScopedExternalAuthCurrent();
@@ -521,7 +521,7 @@ export class CodexAppServerClient {
         ? error
         : cause instanceof ScopedOAuthDelegationError
           ? cause
-          : new ScopedOAuthDelegationError("unusable");
+          : new ScopedOAuthDelegationError("unusable", "ipc-effect");
     this.closeWithError(denied);
     return denied;
   }
@@ -542,7 +542,7 @@ export class CodexAppServerClient {
   ): Promise<T> {
     try {
       if (method === "account/login/start" || method === "account/logout") {
-        throw new ScopedOAuthDelegationError("unusable");
+        throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
       }
       this.assertScopedExternalAuthCurrent();
       if (this.scopedNativeAcquisition) {
@@ -580,10 +580,10 @@ export class CodexAppServerClient {
         method !== "account/read" &&
         method !== "account/rateLimits/read")
     ) {
-      throw new ScopedOAuthDelegationError("unusable");
+      throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     if (value.modelProvider != null && value.modelProvider !== "openai") {
-      throw new ScopedOAuthDelegationError("unusable");
+      throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     const config = isJsonObject(value.config) ? value.config : {};
     if (
@@ -602,16 +602,16 @@ export class CodexAppServerClient {
         (config.features.respect_system_proxy === true ||
           config.features.responses_websockets === true))
     ) {
-      throw new ScopedOAuthDelegationError("unusable");
+      throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     if (
       ["thread/start", "thread/resume", "thread/fork"].includes(method) &&
       (!this.scopedNativeRoute || config.openai_base_url !== this.scopedNativeRoute)
     ) {
-      throw new ScopedOAuthDelegationError("unusable");
+      throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     if (method.startsWith("turn/") && !this.scopedNativeRoute) {
-      throw new ScopedOAuthDelegationError("unusable");
+      throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
   }
 
@@ -821,7 +821,7 @@ export class CodexAppServerClient {
       this.nativeExecutionObserved = true;
     },
     sanitizeError: (error) =>
-      this.scopedNativeAcquisition ? new ScopedOAuthDelegationError("unusable") : error,
+      this.scopedNativeAcquisition ? new ScopedOAuthDelegationError("unusable", "ipc-effect") : error,
   });
 
   /** Protect private loopback route capabilities before native diagnostics can mention them. */
@@ -880,7 +880,7 @@ export class CodexAppServerClient {
       ) {
         // Denial alone can trigger another callback. Retire admission synchronously
         // before the ordinary refresh handler can see this request.
-        const denied = new ScopedOAuthDelegationError("force-refresh");
+        const denied = new ScopedOAuthDelegationError("force-refresh", "refresh-callback");
         try {
           this.writeMessage({
             id: message.id,
@@ -917,7 +917,7 @@ export class CodexAppServerClient {
       return;
     }
     if (this.scopedNativeAcquisition && (decoded.failures.length || decoded.projectionError)) {
-      this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+      this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
       return;
     }
     for (const failure of decoded.failures) {
@@ -945,7 +945,7 @@ export class CodexAppServerClient {
           isJsonObject(params.turn) &&
           params.turn.error != null))
     ) {
-      this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable"));
+      this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
       return;
     }
     if (notification.method === "serverRequest/resolved") {
@@ -972,7 +972,7 @@ export class CodexAppServerClient {
 
   private closeWithError(error: Error): void {
     if (this.scopedNativeAcquisition && !(error instanceof ScopedOAuthDelegationError)) {
-      error = new ScopedOAuthDelegationError("unusable");
+      error = new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     if (this.markClosed(error)) {
       closeCodexAppServerTransport(this.child, {

@@ -56,7 +56,7 @@ export async function resolveCodexAppServerClientStartContext(
         options.authBindingFingerprint !== native.secretFreeCacheKey) ||
       native.secretFreeCacheKey !== native.nativeAccess.authFingerprint
     ) {
-      throw new ScopedOAuthDelegationError("unusable");
+      throw new ScopedOAuthDelegationError("unusable", "start-context");
     }
     native.nativeAccess.assertCurrent();
     const startOptions = await resolveScopedNativeStart(requestedStartOptions, scopedNativeHome);
@@ -82,7 +82,7 @@ export async function resolveCodexAppServerClientStartContext(
     scopedNativeHome ||
     getScopedOAuthCandidate(options?.authProfileId ?? undefined)?.route === "native-codex"
   ) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "start-context");
   }
   const desktopGeneration = shouldTrackDesktopGeneration(
     requestedStartOptions,
@@ -165,7 +165,7 @@ export async function resolveCodexAppServerClientStartContext(
       : undefined;
   if (preparedAuthProfileSnapshot?.inferenceAuth === "scoped-native") {
     // The general/shared/cold acquisition may never reconstruct this route.
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "start-context");
   }
   if (preparedAuth?.kind === "profile" && !preparedAuthProfileSnapshot) {
     throw new CodexAppServerAuthProfileUnavailableError(

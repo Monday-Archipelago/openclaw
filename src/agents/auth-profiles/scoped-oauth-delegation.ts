@@ -7,6 +7,7 @@ import {
   type ScopedNativeCodexRouting,
 } from "./scoped-native-codex-classification.js";
 import { recoverScopedOAuthAuthFlow } from "./scoped-oauth-classification.js";
+import { reportScopedOAuthBoundary, type ScopedOAuthBoundary } from "./scoped-oauth-diagnostic.js";
 import type { OAuthCredential } from "./types.js";
 
 export type ScopedOAuthDelegationReason =
@@ -21,11 +22,12 @@ export type ScopedOAuthDelegationReason =
 export class ScopedOAuthDelegationError extends Error {
   readonly code = "SCOPED_OAUTH_DELEGATION" as const;
 
-  constructor(readonly reason: ScopedOAuthDelegationReason) {
+  constructor(readonly reason: ScopedOAuthDelegationReason, boundary: ScopedOAuthBoundary = "unspecified") {
     super(
       "Gateway-owned OAuth delegation is unavailable; refresh the sign-in through its owner or retry. No credential was changed.",
     );
     this.name = "ScopedOAuthDelegationError";
+    reportScopedOAuthBoundary(boundary, reason);
     recordModelFallbackStop(this);
   }
 }
@@ -103,23 +105,23 @@ function assertAuthority(assertCurrent: ScopedOAuthAuthorityAssertion): void {
     status = assertCurrent();
   } catch {
     // Never propagate a store/owner diagnostic, which could contain secrets.
-    throw new ScopedOAuthDelegationError("stale");
+    throw new ScopedOAuthDelegationError("stale", "authority");
   }
   switch (status) {
     case "current":
       return;
     case "fenced":
     case "key-domain-mismatch":
-      throw new ScopedOAuthDelegationError(status);
+      throw new ScopedOAuthDelegationError(status, "authority");
     default:
-      throw new ScopedOAuthDelegationError("stale");
+      throw new ScopedOAuthDelegationError("stale", "authority");
   }
 }
 
 function assertExpiry(expires: number): void {
   const state = resolveTokenExpiryState(expires);
   if (state !== "valid") {
-    throw new ScopedOAuthDelegationError(state === "expired" ? "expired" : "unusable");
+    throw new ScopedOAuthDelegationError(state === "expired" ? "expired" : "unusable", "expiry");
   }
 }
 
@@ -168,11 +170,14 @@ export function createScopedOAuthDelegation(
           ? classifyScopedNativeCodex({ ...credential, setup: undefined })
           : undefined;
       if (route === "native-codex" && !nativeRouting) {
-        throw new ScopedOAuthDelegationError("unusable");
+        throw new ScopedOAuthDelegationError("unusable", "native-classification");
+      }
+      if (nativeRouting) {
+        reportScopedOAuthBoundary("native-classification", "passed");
       }
       const proof = fingerprintAuthProfileCredential({ profileId, credential });
       if (!proof) {
-        throw new ScopedOAuthDelegationError("unusable");
+        throw new ScopedOAuthDelegationError("unusable", "binding-proof");
       }
       const projection = new ScopedOAuthAccessProjection(
         profileId,
@@ -185,6 +190,9 @@ export function createScopedOAuthDelegation(
         proof,
       );
       entries.set(profileId, { ...metadata, projection, assertCurrent, nativeRouting });
+      if (nativeRouting) {
+        reportScopedOAuthBoundary("projection", "passed");
+      }
     } catch (error) {
       entries.set(profileId, {
         ...metadata,
@@ -209,7 +217,7 @@ export function registerScopedOAuthRetirement(
 ): void {
   requireCurrentProjection(scope, selection);
   if (scopeRetirements.has(scope)) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "retirement");
   }
   scopeRetirements.set(scope, retire);
 }
@@ -267,13 +275,13 @@ function requireCurrentProjection(
     throw new ScopedOAuthDelegationError("missing");
   }
   if ("reason" in candidate) {
-    throw new ScopedOAuthDelegationError(candidate.reason);
+    throw new ScopedOAuthDelegationError(candidate.reason, "projection");
   }
   // Check the retained authority even on a forced-refresh/auth-error retry.
   assertAuthority(candidate.assertCurrent);
   assertExpiry(candidate.projection.expires);
   if (selection.forceRefresh) {
-    throw new ScopedOAuthDelegationError("force-refresh");
+    throw new ScopedOAuthDelegationError("force-refresh", "projection");
   }
   return candidate.projection;
 }
@@ -286,7 +294,7 @@ export function resolveScopedOAuthAccess(
   const projection = requireCurrentProjection(scope, selection);
   if (readScope(scope).get(selection.profileId)?.route === "native-codex") {
     // Never release a native subscription bearer through the generic OAuth resolver.
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "generic-access");
   }
   return projection;
 }
@@ -307,7 +315,7 @@ export function captureScopedNativeCodexAccess(
     const projection = requireCurrentProjection(scope, selection);
     const candidate = readScope(scope).get(selection.profileId);
     if (!candidate || "reason" in candidate || !candidate.nativeRouting) {
-      throw new ScopedOAuthDelegationError("unusable");
+      throw new ScopedOAuthDelegationError("unusable", "native-capability");
     }
     return { projection, routing: candidate.nativeRouting };
   };

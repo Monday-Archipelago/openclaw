@@ -111,7 +111,7 @@ export function captureScopedNativeCodexAccessForProfile(profileId: string) {
   const scope = getScopedOAuthDelegation();
   const candidate = getScopedOAuthCandidate(profileId);
   if (!scope || candidate?.route !== "native-codex") {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "native-capability");
   }
   return captureScopedNativeCodexAccess(scope, candidate);
 }

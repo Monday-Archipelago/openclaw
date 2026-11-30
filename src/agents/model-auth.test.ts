@@ -246,6 +246,65 @@ function expectSecretSentinelAuth(
   expect(auth.mode).toBe(expected.mode);
 }
 
+describe("scoped native provider readiness", () => {
+  it("checks current subscription metadata without releasing bearer or refreshing", async () => {
+    // Use the same module instance as the model-auth facade after resetModules.
+    const { authProfileRuntimeMode, resolveScopedOAuthAccessForProfile } =
+      await import("./auth-profiles/runtime-scope.js");
+    const { createScopedOAuthDelegation, closeScopedOAuthDelegation } =
+      await import("./auth-profiles/scoped-oauth-delegation.js");
+    const profileId = "openai:native-readiness";
+    const accountId = "synthetic-workspace";
+    const expires = Date.now() + 60_000;
+    const payload = Buffer.from(
+      JSON.stringify({
+        exp: Math.floor(expires / 1000),
+        "https://api.openai.com/auth": { chatgpt_account_id: accountId },
+      }),
+    ).toString("base64url");
+    let current = true;
+    const scope = createScopedOAuthDelegation([{
+      profileId, provider: "openai", route: "native-codex",
+      credential: {
+        type: "oauth", provider: "openai",
+        access: "e30." + payload + ".synthetic-signature",
+        refresh: "synthetic-refresh", accountId, expires,
+      },
+      assertCurrent: () => current ? "current" : "stale",
+    }]);
+    const params = {
+      provider: "openai", preferredProfile: profileId,
+      cfg: { auth: { order: { openai: [profileId] } } },
+      store: authStore({}),
+      modelApi: "openai-chatgpt-responses",
+      modelBaseUrl: "https://chatgpt.com/backend-api",
+    };
+    try {
+      await withEnvAsync({ OPENAI_API_KEY: undefined, OPENAI_OAUTH_TOKEN: undefined }, () =>
+        authProfileRuntimeMode.run(
+          { kind: "agent-dir", agentDir: "/synthetic", env: {}, oauthDelegation: scope },
+          async () => {
+            await expect(hasAuth(params)).resolves.toBe(true);
+            expect(() => resolveScopedOAuthAccessForProfile(profileId)).toThrow(
+              expect.objectContaining({ reason: "unusable" }),
+            );
+            expect(() => resolveScopedOAuthAccessForProfile(profileId, true)).toThrow(
+              expect.objectContaining({ reason: "force-refresh" }),
+            );
+            await expect(hasAuth({ ...params, modelBaseUrl: "https://example.invalid" }))
+              .rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
+            current = false;
+            await expect(hasAuth(params)).rejects.toMatchObject({ reason: "stale" });
+            expect(params.store.profiles).toEqual({});
+          },
+        ),
+      );
+    } finally {
+      await closeScopedOAuthDelegation(scope);
+    }
+  });
+});
+
 describe("resolveModelAuthMode", () => {
   it("reports mixed token and API-key profiles", () => {
     expect(

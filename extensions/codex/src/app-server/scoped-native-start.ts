@@ -35,7 +35,7 @@ export function assertScopedNativeStartRequest(start: CodexAppServerStartOptions
       (args) => args.length === start.args.length && args.every((arg, i) => arg === start.args[i]),
     )
   ) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "start-request");
   }
   // Explicit route/credential overrides are not silently converted to native auth.
   if (
@@ -45,7 +45,7 @@ export function assertScopedNativeStartRequest(start: CodexAppServerStartOptions
       ),
     )
   ) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "start-request");
   }
 }
 
@@ -56,7 +56,7 @@ export async function resolveScopedNativeStart(
 ): Promise<CodexAppServerStartOptions> {
   assertScopedNativeStartRequest(requested);
   if (CODEX_APP_SERVER_VERSION !== SCOPED_NATIVE_CODEX_VERSION) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "start-request");
   }
   const env = {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -115,7 +115,7 @@ export async function assertResolvedScopedNativeStart(
     start.managedFallbackCommandPaths?.length ||
     !resolvePackagedCodexNativeCommand(start.command)
   ) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "package-pin");
   }
   try {
     const manifest = JSON.parse(
@@ -125,6 +125,6 @@ export async function assertResolvedScopedNativeStart(
       throw new Error("wrong package");
     }
   } catch {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "package-pin");
   }
 }

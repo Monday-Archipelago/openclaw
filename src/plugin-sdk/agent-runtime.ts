@@ -193,3 +193,4 @@ export {
   resolveScopedOAuthAccessForProfile,
 } from "../agents/auth-profiles/runtime-scope.js";
 export { ScopedOAuthDelegationError } from "../agents/auth-profiles/scoped-oauth-delegation.js";
+export { reportScopedOAuthBoundary } from "../agents/auth-profiles/scoped-oauth-diagnostic.js";

@@ -63,7 +63,7 @@ export function ownCodexInferenceClient(
 ): void {
   if (scopedNative) {
     if (oauth || !client.isScopedNativeAcquisition(scopedNative) || owners.has(client)) {
-      throw new ScopedOAuthDelegationError("unusable");
+      throw new ScopedOAuthDelegationError("unusable", "inference-route");
     }
     client.assertScopedNativeAuthority();
   }

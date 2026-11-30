@@ -318,7 +318,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     getScopedOAuthCandidate(params.runtimePlan?.auth.forwardedAuthProfileId ?? params.authProfileId)
       ?.route === "native-codex"
   ) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "strict-route");
   }
   if (usesSupervisionConnection && isCodexResponsesOAuthRun(params)) {
     throw new Error(
@@ -417,7 +417,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
         preparedAuthRoute.baseUrl.replace(/\/+$/u, ""),
       ))
   ) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "strict-route");
   }
   const startupClientAuthProfileId =
     usesSupervisionConnection ||
@@ -504,7 +504,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       appServer.remoteWorkspaceRoot ||
       computerUseConfig.enabled)
   ) {
-    throw new ScopedOAuthDelegationError("unusable");
+    throw new ScopedOAuthDelegationError("unusable", "local-placement");
   }
   preDynamicStartupStages.mark("app-server-policy");
   preDynamicStartupStages.mark("native-hook-relay");

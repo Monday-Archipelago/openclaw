@@ -19,8 +19,12 @@ import {
   resolveApiKeyForProfile,
   resolveAuthProfileOrder,
 } from "./auth-profiles.js";
-import { getScopedOAuthCandidate } from "./auth-profiles/runtime-scope.js";
+import {
+  captureScopedNativeCodexAccessForProfile,
+  getScopedOAuthCandidate,
+} from "./auth-profiles/runtime-scope.js";
 import { ScopedOAuthDelegationError } from "./auth-profiles/scoped-oauth-delegation.js";
+import { reportScopedOAuthBoundary } from "./auth-profiles/scoped-oauth-diagnostic.js";
 import * as cliCredentials from "./cli-credentials.js";
 import {
   CUSTOM_LOCAL_AUTH_MARKER,
@@ -231,6 +235,24 @@ export async function hasAvailableAuthForProvider(params: {
         )
       ) {
         continue;
+      }
+      // Readiness is not a bearer handoff. Native scoped auth is deliberately
+      // rejected by the generic resolver, even while its projection is current.
+      if (delegated?.route === "native-codex") {
+        if (
+          delegated.provider !== "openai" ||
+          normalizeProviderId(provider) !== "openai" ||
+          params.modelApi !== "openai-chatgpt-responses" ||
+          (params.modelBaseUrl !== undefined &&
+            !["https://chatgpt.com/backend-api", "https://chatgpt.com/backend-api/codex"].includes(
+              params.modelBaseUrl.replace(/\/+$/u, ""),
+            ))
+        ) {
+          throw new ScopedOAuthDelegationError("unusable", "readiness");
+        }
+        captureScopedNativeCodexAccessForProfile(candidate).assertCurrent();
+        reportScopedOAuthBoundary("readiness", "passed");
+        return true;
       }
       const resolved = await resolveApiKeyForProfile({
         cfg,

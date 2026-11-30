@@ -72,13 +72,61 @@ type RuntimeDiagnostic = {
   sameRuntimeModuleAsEntry: boolean | null;
 };
 
-type Diagnostic = AdmissionDiagnostic | RuntimeDiagnostic;
+// Fixed labels only: never accept a method, error message, stack, profile or URL.
+export type ScopedOAuthBoundary =
+  | "unspecified"
+  | "authority"
+  | "expiry"
+  | "native-classification"
+  | "binding-proof"
+  | "projection"
+  | "generic-access"
+  | "native-capability"
+  | "readiness"
+  | "retirement"
+  | "handoff"
+  | "strict-route"
+  | "local-placement"
+  | "start-request"
+  | "package-pin"
+  | "start-context"
+  | "acquisition"
+  | "initialize"
+  | "external-login"
+  | "ipc-effect"
+  | "refresh-callback"
+  | "inference-route";
+
+export type ScopedOAuthBoundaryOutcome =
+  | "passed"
+  | "missing"
+  | "unusable"
+  | "expired"
+  | "fenced"
+  | "stale"
+  | "key-domain-mismatch"
+  | "force-refresh";
+
+type BoundaryDiagnostic = {
+  stage: "boundary";
+  boundary: ScopedOAuthBoundary;
+  outcome: ScopedOAuthBoundaryOutcome;
+};
+
+type Diagnostic = AdmissionDiagnostic | RuntimeDiagnostic | BoundaryDiagnostic;
+
+export function reportScopedOAuthBoundary(
+  boundary: ScopedOAuthBoundary,
+  outcome: ScopedOAuthBoundaryOutcome,
+): void {
+  reportScopedOAuthDiagnostic({ stage: "boundary", boundary, outcome });
+}
 
 function diagnosticState() {
   // Diagnostic metadata only: no scope, credential, identifier or store reference.
   return resolveGlobalSingleton(Symbol.for("openclaw.scopedOAuthDiagnostic.v1"), () => ({
     entryModule: undefined as symbol | undefined,
-    counts: new Map<Diagnostic["stage"], number>(),
+    counts: new Map<string, number>(),
   }));
 }
 
@@ -99,11 +147,12 @@ export function reportScopedOAuthDiagnostic(event: Diagnostic): void {
     return;
   }
   const { counts } = diagnosticState();
-  const count = counts.get(event.stage) ?? 0;
-  if (count >= 12) {
+  const key = event.stage === "boundary" ? "boundary:" + event.boundary : event.stage;
+  const count = counts.get(key) ?? 0;
+  if (count >= (event.stage === "boundary" ? 4 : 12)) {
     return;
   }
-  counts.set(event.stage, count + 1);
+  counts.set(key, count + 1);
   // Do not forward objects from auth stores, errors, or caller-provided messages.
   try {
     process.stderr.write(`[scoped-oauth-diagnostic] ${JSON.stringify(event)}\n`);

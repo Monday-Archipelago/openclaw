@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
+import { reportScopedOAuthBoundary, ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { codexBuildSymbol } from "../build-state.js";
 import { observeCodexCatalogClient } from "../session-catalog-events.js";
@@ -822,6 +822,7 @@ async function startInitializedCodexAppServerClientOnce(
             throw new ScopedOAuthDelegationError("unusable", "initialize");
           }
           native.nativeAccess.assertCurrent();
+          reportScopedOAuthBoundary("initialize", "passed");
         }
         if (startOptions.commandSource === "resolved-managed") {
           assertInstalledCodexAppServerVersion(startOptions.command, client.getServerVersion());

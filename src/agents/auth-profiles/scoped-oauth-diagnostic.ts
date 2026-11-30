@@ -73,39 +73,43 @@ type RuntimeDiagnostic = {
 };
 
 // Fixed labels only: never accept a method, error message, stack, profile or URL.
-export type ScopedOAuthBoundary =
-  | "unspecified"
-  | "authority"
-  | "expiry"
-  | "native-classification"
-  | "binding-proof"
-  | "projection"
-  | "generic-access"
-  | "native-capability"
-  | "readiness"
-  | "retirement"
-  | "handoff"
-  | "strict-route"
-  | "local-placement"
-  | "start-request"
-  | "package-pin"
-  | "start-context"
-  | "acquisition"
-  | "initialize"
-  | "external-login"
-  | "ipc-effect"
-  | "refresh-callback"
-  | "inference-route";
+const BOUNDARIES = [
+  "unspecified",
+  "authority",
+  "expiry",
+  "native-classification",
+  "binding-proof",
+  "projection",
+  "generic-access",
+  "native-capability",
+  "readiness",
+  "retirement",
+  "handoff",
+  "strict-route",
+  "local-placement",
+  "start-request",
+  "package-pin",
+  "start-context",
+  "acquisition",
+  "initialize",
+  "external-login",
+  "ipc-effect",
+  "refresh-callback",
+  "inference-route",
+] as const;
+export type ScopedOAuthBoundary = (typeof BOUNDARIES)[number];
 
-export type ScopedOAuthBoundaryOutcome =
-  | "passed"
-  | "missing"
-  | "unusable"
-  | "expired"
-  | "fenced"
-  | "stale"
-  | "key-domain-mismatch"
-  | "force-refresh";
+const OUTCOMES = [
+  "passed",
+  "missing",
+  "unusable",
+  "expired",
+  "fenced",
+  "stale",
+  "key-domain-mismatch",
+  "force-refresh",
+] as const;
+export type ScopedOAuthBoundaryOutcome = (typeof OUTCOMES)[number];
 
 type BoundaryDiagnostic = {
   stage: "boundary";
@@ -119,6 +123,9 @@ export function reportScopedOAuthBoundary(
   boundary: ScopedOAuthBoundary,
   outcome: ScopedOAuthBoundaryOutcome,
 ): void {
+  if (!BOUNDARIES.includes(boundary) || !OUTCOMES.includes(outcome)) {
+    return;
+  }
   reportScopedOAuthDiagnostic({ stage: "boundary", boundary, outcome });
 }
 
@@ -141,7 +148,7 @@ export function observeScopedOAuthRuntimeModule(
   return state.entryModule === undefined ? null : state.entryModule === moduleId;
 }
 
-/** Explicit lab opt-in, at most 12 fixed-schema events per stage per process. */
+/** Explicit lab opt-in: at most 12 events per ordinary stage, 4 per fixed boundary. */
 export function reportScopedOAuthDiagnostic(event: Diagnostic): void {
   if (!scopedOAuthDiagnosticsEnabled()) {
     return;

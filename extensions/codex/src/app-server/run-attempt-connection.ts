@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
   getScopedOAuthCandidate,
+  reportScopedOAuthBoundary,
   resolveAgentDir,
   ScopedOAuthDelegationError,
 } from "openclaw/plugin-sdk/agent-runtime";
@@ -418,6 +419,9 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       ))
   ) {
     throw new ScopedOAuthDelegationError("unusable", "strict-route");
+  }
+  if (scopedNative) {
+    reportScopedOAuthBoundary("strict-route", "passed");
   }
   const startupClientAuthProfileId =
     usesSupervisionConnection ||

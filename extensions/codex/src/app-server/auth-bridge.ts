@@ -11,6 +11,7 @@ import {
 import {
   captureScopedNativeCodexAccessForProfile,
   getScopedOAuthCandidate,
+  reportScopedOAuthBoundary,
   reportScopedOAuthRuntimeDiagnostic,
   resolveScopedOAuthAccessForProfile,
   ScopedOAuthDelegationError,
@@ -763,6 +764,7 @@ export async function applyCodexAppServerAuthProfile(params: {
       withCurrent,
     );
     assertCurrent();
+    reportScopedOAuthBoundary("external-login", "passed");
     // Scoped auth never enters the ordinary refresh handoff/cache.
     return undefined;
   }

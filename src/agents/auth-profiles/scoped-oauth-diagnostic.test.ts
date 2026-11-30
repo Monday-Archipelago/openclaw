@@ -1,8 +1,32 @@
-import { describe, expect, it } from "vitest";
-import { summarizeScopedOAuthRows } from "./scoped-oauth-diagnostic.js";
+import { describe, expect, it, vi } from "vitest";
+import { reportScopedOAuthBoundary, summarizeScopedOAuthRows } from "./scoped-oauth-diagnostic.js";
 import type { OAuthCredential } from "./types.js";
 
 describe("scoped OAuth admission diagnostics", () => {
+  it("emits only bounded fixed boundary outcomes under explicit opt-in", () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      vi.stubEnv("OPENCLAW_SCOPED_OAUTH_DIAGNOSTICS", "0");
+      reportScopedOAuthBoundary("package-pin", "passed");
+      expect(write).not.toHaveBeenCalled();
+      vi.stubEnv("OPENCLAW_SCOPED_OAUTH_DIAGNOSTICS", "1");
+      reportScopedOAuthBoundary("synthetic-private-label" as never, "passed");
+      reportScopedOAuthBoundary("package-pin", "synthetic-private-outcome" as never);
+      for (let i = 0; i < 8; i++) {
+        reportScopedOAuthBoundary("package-pin", "unusable");
+      }
+      expect(write).toHaveBeenCalledTimes(4);
+      for (const [line] of write.mock.calls) {
+        expect(line).toBe(
+          '[scoped-oauth-diagnostic] {"stage":"boundary","boundary":"package-pin","outcome":"unusable"}\n',
+        );
+      }
+    } finally {
+      write.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("distinguishes missing flows from matching but copy-denied synthetic rows", () => {
     const oauth: OAuthCredential = {
       type: "oauth",

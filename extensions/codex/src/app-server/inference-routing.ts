@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
+import { reportScopedOAuthBoundary, ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexScopedNativeSnapshot } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -439,6 +439,7 @@ async function prepareCodexInferenceRoute(params: {
     );
     if (owner.scopedNative) {
       client.bindScopedNativeInferenceRoute(route.baseUrl);
+      reportScopedOAuthBoundary("inference-route", "passed");
     }
     owner.handles.set(route, { provider, kind, modelPolicyEnforced });
     return route;

@@ -1,32 +1,41 @@
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { Model } from "../../../llm/types.js";
-import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
-import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { authProfileRuntimeMode } from "../../../agents/auth-profiles/runtime-scope.js";
 import {
   closeScopedOAuthDelegation,
   createScopedOAuthDelegation,
 } from "../../../agents/auth-profiles/scoped-oauth-delegation.js";
 import type { AuthProfileStore } from "../../../agents/auth-profiles/types.js";
-import { createEmptyAgentDiscoveryStores, resolveModelAsync } from "../../../agents/embedded-agent-runner/model.js";
+import {
+  createEmptyAgentDiscoveryStores,
+  resolveModelAsync,
+} from "../../../agents/embedded-agent-runner/model.js";
 import { augmentModelCatalogWithAgentHarness } from "../../../agents/harness/model-catalog.js";
 import { resolveAgentHarnessPolicy } from "../../../agents/harness/policy.js";
-import { buildAgentHarnessSupportContext, projectPreparedModelProvider } from "../../../agents/harness/support.js";
+import {
+  buildAgentHarnessSupportContext,
+  projectPreparedModelProvider,
+} from "../../../agents/harness/support.js";
 import type { AgentHarness } from "../../../agents/harness/types.js";
 import { findModelInCatalog } from "../../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../../agents/model-catalog.types.js";
 import { resolveDefaultModelForAgent } from "../../../agents/model-selection-config.js";
 import { buildAgentRuntimePlan } from "../../../agents/runtime-plan/build.js";
 import { prepareAgentRuntimeAuth } from "../../../agents/runtime-plan/prepare-auth.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { Model } from "../../../llm/types.js";
+import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 
-type CatalogHarness = Pick<AgentHarness, "id" | "label" | "authBootstrap" | "supports" | "loadModelCatalog" | "readModelCatalogReadiness">;
+type CatalogHarness = Pick<
+  AgentHarness,
+  "id" | "label" | "authBootstrap" | "supports" | "loadModelCatalog" | "readModelCatalogReadiness"
+>;
 
 type FixtureInput = {
   harness: CatalogHarness;
   agentDir: string;
   workspaceDir: string;
   store: AuthProfileStore;
-  model: Model;
+  model: Model<"openai-chatgpt-responses">;
 };
 
 /** Synthetic owner only; keeps actual host selection, route planning and scope lifetime together. */
@@ -81,9 +90,15 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     workspaceDir,
     defaultProvider: selected.provider,
     defaultModel: `${selected.provider}/${selected.model}`,
-    snapshot: { entries: [subscription], routeVariants: [subscription, platform], staticEntries: [subscription, platform] },
+    snapshot: {
+      entries: [subscription],
+      routeVariants: [subscription, platform],
+      staticEntries: [subscription, platform],
+    },
     pluginRegistry: registry,
-    onError: (error) => { throw error; },
+    onError: (error) => {
+      throw error;
+    },
   });
   const selectedRow = findModelInCatalog(catalog.entries, selected.provider, selected.model);
   if (!selectedRow) {
@@ -101,7 +116,10 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
   // Use the same model materializer as the runtime, backed by an in-memory
   // generation of the known model. No provider dynamic discovery or disk store.
   const stores = createEmptyAgentDiscoveryStores();
-  const modelRegistry = stores.modelRegistry.fork(stores.authStorage, new Map([[model.provider, [model]]]));
+  const modelRegistry = stores.modelRegistry.fork(
+    stores.authStorage,
+    new Map([[model.provider, [model]]]),
+  );
   const resolved = await resolveModelAsync(selected.provider, selected.model, agentDir, config, {
     authStorage: stores.authStorage,
     modelRegistry,
@@ -139,15 +157,21 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     throw new Error("Configured native model did not yield a concrete auth route");
   }
   const routedModel: Model = { ...resolved.model, api: route.api, baseUrl: route.baseUrl };
-  const support = harness.supports(buildAgentHarnessSupportContext({
-    provider: selected.provider,
-    modelId: selected.model,
-    config,
-    agentId: "main",
-    requestedRuntime: harnessPolicy.runtime,
-    preparedModelProvider: true,
-    modelProvider: projectPreparedModelProvider({ model: routedModel, plan: prepared.plan, attemptKind: prepared.attempts[0]?.kind }),
-  }));
+  const support = harness.supports(
+    buildAgentHarnessSupportContext({
+      provider: selected.provider,
+      modelId: selected.model,
+      config,
+      agentId: "main",
+      requestedRuntime: harnessPolicy.runtime,
+      preparedModelProvider: true,
+      modelProvider: projectPreparedModelProvider({
+        model: routedModel,
+        plan: prepared.plan,
+        attemptKind: prepared.attempts[0]?.kind,
+      }),
+    }),
+  );
   const runtimePlan = buildAgentRuntimePlan({
     provider: selected.provider,
     modelId: selected.model,
@@ -161,7 +185,18 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     preparedAuthPlan: prepared.plan,
     metadataSnapshot,
   });
-  return { config, catalog, selected, selectedRow, harnessPolicy, support, prepared, runtimePlan, model: routedModel, profileId };
+  return {
+    config,
+    catalog,
+    selected,
+    selectedRow,
+    harnessPolicy,
+    support,
+    prepared,
+    runtimePlan,
+    model: routedModel,
+    profileId,
+  };
 }
 
 /** Only fixture-generated authority is admitted; no actual credentials or generic scope constructor exported. */
@@ -172,27 +207,37 @@ export async function withSyntheticScopedNativeCodexPlanForTest(
   const profileId = "openai:synthetic-native-plan";
   const accountId = "synthetic-workspace";
   const expires = Date.now() + 300_000;
-  const payload = Buffer.from(JSON.stringify({
-    exp: Math.floor(expires / 1000),
-    "https://api.openai.com/auth": { chatgpt_account_id: accountId },
-  })).toString("base64url");
-  const scope = createScopedOAuthDelegation([{
-    profileId,
-    provider: "openai",
-    route: "native-codex",
-    credential: {
-      type: "oauth",
+  const payload = Buffer.from(
+    JSON.stringify({
+      exp: Math.floor(expires / 1000),
+      "https://api.openai.com/auth": { chatgpt_account_id: accountId },
+    }),
+  ).toString("base64url");
+  const scope = createScopedOAuthDelegation([
+    {
+      profileId,
       provider: "openai",
-      access: `e30.${payload}.synthetic-plan-signature`,
-      refresh: "synthetic-plan-refresh",
-      accountId,
-      expires,
+      route: "native-codex",
+      credential: {
+        type: "oauth",
+        provider: "openai",
+        access: `e30.${payload}.synthetic-plan-signature`,
+        refresh: "synthetic-plan-refresh",
+        accountId,
+        expires,
+      },
+      assertCurrent: () => "current",
     },
-    assertCurrent: () => "current",
-  }]);
+  ]);
   try {
     await authProfileRuntimeMode.run(
-      { kind: "agent-dir", agentDir: input.agentDir, sharedStore: input.store, env: {}, oauthDelegation: scope },
+      {
+        kind: "agent-dir",
+        agentDir: input.agentDir,
+        sharedStore: input.store,
+        env: {},
+        oauthDelegation: scope,
+      },
       async () => run(await prepareFixture(input, profileId)),
     );
   } finally {

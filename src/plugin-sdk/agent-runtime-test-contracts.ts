@@ -1,6 +1,5 @@
 // Focused public test contracts for native agent-runtime adapters.
 
-export { withSyntheticScopedNativeCodexPlanForTest } from "./test-helpers/agents/scoped-native-codex-plan.js";
 export { setHostToolFactoryForTest } from "./test-helpers/agents/host-tool-factory.js";
 export {
   AUTH_PROFILE_RUNTIME_CONTRACT,
@@ -62,6 +61,8 @@ export {
   structuredOrphanLeaf,
   textOrphanLeaf,
 } from "./test-helpers/agents/transcript-repair-runtime-contract.js";
+
+export { withSyntheticScopedNativeCodexPlanForTest } from "./test-helpers/agents/scoped-native-codex-plan.js";
 
 export { buildEmbeddedRunPayloads } from "../agents/embedded-agent-runner/run/payloads.js";
 export { subscribeEmbeddedAgentSession } from "../agents/embedded-agent-subscribe.js";

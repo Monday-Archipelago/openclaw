@@ -676,19 +676,20 @@ describe("prepareCodexAttemptConnection", () => {
     const spawn = vi.spyOn(CodexAppServerClient, "start").mockRejectedValue(
       new Error("unexpected physical spawn"),
     );
-    const packageBoundary = vi.spyOn(nativeStart, "resolveScopedNativeStart").mockImplementation(
-      async (startOptions) => {
+    const packageStop = new ScopedOAuthDelegationError("unusable", "package-pin");
+    const packageBoundary = vi
+      .spyOn(nativeStart, "resolveScopedNativeStart")
+      .mockImplementation(async (startOptions) => {
         nativeStart.assertScopedNativeStartRequest(startOptions);
-        throw new ScopedOAuthDelegationError("unusable", "package-pin");
-      },
-    );
+        throw packageStop;
+      });
     const harness = createCodexAppServerAgentHarness({
       bindingStore: testCodexAppServerBindingStore,
     });
-    const load = vi.spyOn(harness, "loadModelCatalog");
+    const load = vi.fn(harness.loadModelCatalog!);
     try {
       await withSyntheticScopedNativeCodexPlanForTest({
-        harness,
+        harness: { ...harness, loadModelCatalog: load },
         agentDir,
         workspaceDir,
         store,
@@ -756,13 +757,13 @@ describe("prepareCodexAttemptConnection", () => {
 
               // Deliberately stop the sole allowed acquisition at the package
               // boundary; a second attempt must fail before package resolution.
-              await expect(connection.attemptClientFactory(runtime.clientOptions)).rejects.toMatchObject({
-                code: "SCOPED_OAUTH_DELEGATION", reason: "unusable",
-              });
+              await expect(connection.attemptClientFactory(runtime.clientOptions)).rejects.toBe(
+                packageStop,
+              );
               expect(packageBoundary).toHaveBeenCalledOnce();
-              await expect(connection.attemptClientFactory(runtime.clientOptions)).rejects.toMatchObject({
-                code: "SCOPED_OAUTH_DELEGATION", reason: "unusable",
-              });
+              await expect(
+                connection.attemptClientFactory(runtime.clientOptions),
+              ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
               expect(packageBoundary).toHaveBeenCalledOnce();
               expect(spawn).not.toHaveBeenCalled();
               expect(store.profiles).toEqual({});

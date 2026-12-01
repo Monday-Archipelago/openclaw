@@ -273,28 +273,30 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   };
   // A scoped attempt owns one disposable process and never resumes a
   // catalog from a separate native client.
-  const nativeSpecs = scopedNative ? undefined : await loadCodexAttemptNativeToolCatalog({
-    binding: mutable.startupBinding,
-    ephemeral: isIncognitoSessionKey(params.sessionKey),
-    authority: connection.authority,
-    appServer: connection.appServer,
-    agentDir,
-    signal: runAbortController.signal,
-    acquireClient: () =>
-      connection.attemptClientFactory({
-        assertCurrent: connection.assertLegacyCurrent,
-        startOptions: connection.appServer.start,
-        authProfileId: connection.startupClientAuthProfileId,
+  const nativeSpecs = scopedNative
+    ? undefined
+    : await loadCodexAttemptNativeToolCatalog({
+        binding: mutable.startupBinding,
+        ephemeral: isIncognitoSessionKey(params.sessionKey),
+        authority: connection.authority,
+        appServer: connection.appServer,
         agentDir,
-        config: params.config,
-        timeoutMs: connection.appServer.requestTimeoutMs,
-      }),
-    releaseClient: (client) => releaseCodexProbeClient(client, connection.attemptClientFactory),
-    assertCurrent: () => {
-      runAbortController.signal.throwIfAborted();
-      connection.assertCurrent();
-    },
-  });
+        signal: runAbortController.signal,
+        acquireClient: () =>
+          connection.attemptClientFactory({
+            assertCurrent: connection.assertLegacyCurrent,
+            startOptions: connection.appServer.start,
+            authProfileId: connection.startupClientAuthProfileId,
+            agentDir,
+            config: params.config,
+            timeoutMs: connection.appServer.requestTimeoutMs,
+          }),
+        releaseClient: (client) => releaseCodexProbeClient(client, connection.attemptClientFactory),
+        assertCurrent: () => {
+          runAbortController.signal.throwIfAborted();
+          connection.assertCurrent();
+        },
+      });
   let requireExplicitMessageTarget: boolean | undefined;
   let configuredMcp: Awaited<ReturnType<typeof materializeStaticMcpToolsForHarnessRun>> | undefined;
   let scopedMcpTools: Awaited<ReturnType<typeof materializeRequesterScopedMcpToolsForHarnessRun>>;

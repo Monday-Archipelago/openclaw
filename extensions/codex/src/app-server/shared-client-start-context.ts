@@ -1,6 +1,7 @@
 import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-harness-registration";
 import {
   getScopedOAuthCandidate,
+  reportScopedOAuthBoundary,
   ScopedOAuthDelegationError,
 } from "openclaw/plugin-sdk/agent-runtime";
 import {
@@ -61,6 +62,7 @@ export async function resolveCodexAppServerClientStartContext(
     native.nativeAccess.assertCurrent();
     const startOptions = await resolveScopedNativeStart(requestedStartOptions, scopedNativeHome);
     native.nativeAccess.assertCurrent();
+    reportScopedOAuthBoundary("start-context-prepared", "passed");
     const preparedAuth: codexAuth.CodexAppServerResolvedPreparedAuth = {
       ...prepared,
       snapshot: native,

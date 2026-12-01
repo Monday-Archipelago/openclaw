@@ -229,24 +229,20 @@ describe("Codex app-server model catalog", () => {
   it("defers scoped native catalog discovery without acquiring a second process", async () => {
     // First publish ordinary readiness, then enter the temporary scoped view
     // where the canonical OAuth row is deliberately absent.
-    listModelsMock.mockResolvedValue(opaqueCatalog());
-    await owner.load(catalogParams, undefined);
-    expect(read()).toEqual({ accountType: "apiKey", authMode: "api_key" });
-
     const profileId = "openai:scoped-native";
+    const params = { ...catalogParams, config: {} };
+    const readParams = { ...params, provider: "openai", modelId: "synthetic-opaque" };
+    listModelsMock.mockResolvedValue(opaqueCatalog());
+    await owner.load(params, undefined);
+    expect(owner.read(readParams, undefined)).toEqual({ accountType: "apiKey", authMode: "api_key" });
+
     scoped.get.mockImplementation((id) =>
       id === profileId ? { profileId, provider: "openai", route: "native-codex" } : undefined,
     );
-    const params = {
-      ...catalogParams,
-      config: { auth: { order: { openai: [profileId] } } },
-    };
-    // The host ordering has already admitted this marker, as in strict exec.
+    // The host ordering has already selected this marker, as in strict exec.
     scoped.selectedProfile = profileId;
     expect(await owner.load(params, undefined)).toEqual({ entries: [] });
-    expect(
-      owner.read({ ...params, provider: "openai", modelId: "synthetic-opaque" }, undefined),
-    ).toBeUndefined();
+    expect(owner.read(readParams, undefined)).toBeUndefined();
     expect(withCodexAppServerJsonClient).toHaveBeenCalledOnce();
     expect(listModelsMock).toHaveBeenCalledOnce();
     expect(probeCodexNativeAuth).not.toHaveBeenCalled();

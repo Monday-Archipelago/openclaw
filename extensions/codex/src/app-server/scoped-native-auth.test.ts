@@ -7,6 +7,7 @@ import {
 } from "./auth-bridge.js";
 import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
+import * as nativeStart from "./scoped-native-start.js";
 import { assertScopedNativeStartRequest } from "./scoped-native-start.js";
 import { getLeasedSharedCodexAppServerClient } from "./shared-client.js";
 import { resolveCodexAppServerClientStartContext } from "./shared-client-start-context.js";
@@ -145,11 +146,52 @@ describe("native scoped auth integration boundaries", () => {
       [{ ...opts, authProfileId: profileId }, "/synthetic/private"],
       [{ ...opts, authBindingFingerprint: "wrong-proof" }, "/synthetic/private"],
     ] as const) {
-      await expect(resolveCodexAppServerClientStartContext(options, performance.now(), home))
-        .rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
+      await expect(
+        resolveCodexAppServerClientStartContext(options, performance.now(), home),
+      ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
     }
     expect(access.readAccessAtWrite).not.toHaveBeenCalled();
     expect(access.reserveRetirement).not.toHaveBeenCalled();
+  });
+
+  it("admits the prepared strict start context with an exact binding and no bearer read", async () => {
+    const { access } = capability();
+    const preparedAuth = await prepare();
+    const root = "/synthetic/private";
+    const resolvedStart = {
+      ...start,
+      commandSource: "resolved-managed" as const,
+      managedCommandOrder: "package-only" as const,
+      codexHome: root + "/codex",
+    };
+    // Package resolution is separately tested; exercise the production start
+    // context with the same handoff and binding used by the strict attempt.
+    const resolve = vi.spyOn(nativeStart, "resolveScopedNativeStart").mockResolvedValue(resolvedStart);
+    try {
+      const context = await resolveCodexAppServerClientStartContext(
+        {
+          preparedAuth,
+          authRequirement: "subscription",
+          authBindingFingerprint: access.authFingerprint,
+          startOptions: start,
+          agentDir: "/synthetic",
+        },
+        performance.now(),
+        root,
+      );
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(start, root);
+      expect(context).toMatchObject({
+        authProfileId: profileId,
+        authRequirement: "subscription",
+        usesNativeAuth: false,
+        startOptions: resolvedStart,
+      });
+      expect(getCodexScopedNativeSnapshot(context.preparedAuth)?.nativeAccess).toBe(access);
+      expect(JSON.stringify(context)).not.toContain(bearer);
+      expect(access.readAccessAtWrite).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
   });
 
   it("reads only at dedicated login, verifies subscription, and terminates refresh", async () => {

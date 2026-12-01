@@ -5,6 +5,10 @@ import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metad
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { loadAuthProfileStoreForRuntimeAsync, resolveAuthProfileOrder } from "../auth-profiles.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
+import { resolveAuthProfileEligibility } from "../auth-profiles/order.js";
+import { getScopedOAuthCandidate } from "../auth-profiles/runtime-scope.js";
+import { ScopedOAuthDelegationError } from "../auth-profiles/scoped-oauth-delegation.js";
+import { reportScopedOAuthBoundary } from "../auth-profiles/scoped-oauth-diagnostic.js";
 import { createSelectedAuthProfileUnavailableError } from "../auth-profiles/selection-error.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
@@ -202,6 +206,25 @@ export async function resolveDynamicModelAuthProfile(params: {
     )[0];
   if (!profileId) {
     return {};
+  }
+  // The native delegated profile is a scope-owned selection marker, not a
+  // credential in this store. Preserve its mode on automatic selection and on
+  // subsequent ID-only model resolution. This is metadata, not bearer access or
+  // a readiness assertion: the strict native handoff still owns authorization.
+  if (getScopedOAuthCandidate(profileId)?.route === "native-codex") {
+    if (
+      normalizeProviderId(params.provider) !== "openai" ||
+      !resolveAuthProfileEligibility({
+        cfg: params.cfg,
+        store,
+        provider: params.provider,
+        profileId,
+      }).eligible
+    ) {
+      throw new ScopedOAuthDelegationError("unusable", "model-auth-metadata");
+    }
+    reportScopedOAuthBoundary("model-auth-metadata", "passed");
+    return { authProfileId: profileId, authProfileMode: "oauth" };
   }
   const credential = store.profiles[profileId];
   const configuredMode = params.cfg?.auth?.profiles?.[profileId]?.mode;

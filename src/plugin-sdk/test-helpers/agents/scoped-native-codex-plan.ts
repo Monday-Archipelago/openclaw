@@ -1,3 +1,4 @@
+import path from "node:path";
 import { authProfileRuntimeMode } from "../../../agents/auth-profiles/runtime-scope.js";
 import {
   closeScopedOAuthDelegation,
@@ -8,6 +9,7 @@ import {
   createEmptyAgentDiscoveryStores,
   resolveModelAsync,
 } from "../../../agents/embedded-agent-runner/model.js";
+import { resolveDynamicModelAuthProfile } from "../../../agents/embedded-agent-runner/model.registry-resolution.js";
 import { augmentModelCatalogWithAgentHarness } from "../../../agents/harness/model-catalog.js";
 import { resolveAgentHarnessPolicy } from "../../../agents/harness/policy.js";
 import {
@@ -19,8 +21,10 @@ import { findModelInCatalog } from "../../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../../agents/model-catalog.types.js";
 import { resolveDefaultModelForAgent } from "../../../agents/model-selection-config.js";
 import { buildAgentRuntimePlan } from "../../../agents/runtime-plan/build.js";
+import { createPreparedRuntimeModelMaterializer } from "../../../agents/runtime-plan/credential-scoped-model.js";
 import { prepareAgentRuntimeAuth } from "../../../agents/runtime-plan/prepare-auth.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { withSqliteReadOnlyWorkerScope } from "../../../infra/sqlite-readonly-worker.js";
 import type { Model } from "../../../llm/types.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
@@ -35,6 +39,7 @@ type FixtureInput = {
   agentDir: string;
   workspaceDir: string;
   store: AuthProfileStore;
+  explicitOrder: boolean;
   model: Model<"openai-chatgpt-responses">;
 };
 
@@ -50,7 +55,7 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
         sandbox: { mode: "off" },
       },
     },
-    auth: { order: { openai: [profileId] } },
+    ...(input.explicitOrder ? { auth: { order: { openai: [profileId] } } } : {}),
     tools: { web: { search: { enabled: false } } },
   };
   const registry = createEmptyPluginRegistry();
@@ -115,6 +120,21 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
   });
   // Use the same model materializer as the runtime, backed by an in-memory
   // generation of the known model. No provider dynamic discovery or disk store.
+  // Exercise the credential-scoped metadata seam used before the auth plan
+  // exists, and again when the selected ID is forwarded without a prepared mode.
+  // Neither lookup is allowed to materialize a physical OAuth row.
+  const lookup = {
+    provider: selected.provider,
+    modelId: selected.model,
+    cfg: config,
+    agentDir,
+  };
+  const automaticAuth = await withSqliteReadOnlyWorkerScope(() =>
+    resolveDynamicModelAuthProfile(lookup),
+  );
+  const selectedAuth = await withSqliteReadOnlyWorkerScope(() =>
+    resolveDynamicModelAuthProfile({ ...lookup, authProfileId: automaticAuth.authProfileId }),
+  );
   const stores = createEmptyAgentDiscoveryStores();
   const modelRegistry = stores.modelRegistry.fork(
     stores.authStorage,
@@ -156,7 +176,32 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
   if (!route) {
     throw new Error("Configured native model did not yield a concrete auth route");
   }
-  const routedModel: Model = { ...resolved.model, api: route.api, baseUrl: route.baseUrl };
+  // The previous fixture assigned the route directly. Exercise the real
+  // materializer instead, including the credential-scoped re-resolution.
+  const { materialize } = createPreparedRuntimeModelMaterializer({
+    provider: selected.provider,
+    modelId: selected.model,
+    config,
+    workspaceDir,
+    metadataSnapshot,
+    getModel: () => resolved.model,
+    nativeModelOwned: false,
+    providerUsesProfileScopedModelMetadata: true,
+    resolveModel: ({ config: routedConfig, authProfileId, authProfileMode }) =>
+      resolveModelAsync(selected.provider, selected.model, agentDir, routedConfig, {
+        ...stores,
+        modelRegistry,
+        agentId: "main",
+        workspaceDir,
+        agentRuntimeId: harnessPolicy.runtime,
+        authProfileId,
+        authProfileMode,
+        skipAgentDiscovery: true,
+        skipProviderRuntimeHooks: true,
+        modelIdSource: "selected",
+      }),
+  });
+  const routedModel = await materialize(prepared.plan);
   const support = harness.supports(
     buildAgentHarnessSupportContext({
       provider: selected.provider,
@@ -190,6 +235,8 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     catalog,
     selected,
     selectedRow,
+    automaticAuth,
+    selectedAuth,
     harnessPolicy,
     support,
     prepared,
@@ -235,7 +282,10 @@ export async function withSyntheticScopedNativeCodexPlanForTest(
         kind: "agent-dir",
         agentDir: input.agentDir,
         sharedStore: input.store,
-        env: {},
+        env: {
+          HOME: input.agentDir,
+          OPENCLAW_STATE_DIR: path.join(input.agentDir, "isolated-state"),
+        },
         oauthDelegation: scope,
       },
       async () => run(await prepareFixture(input, profileId)),

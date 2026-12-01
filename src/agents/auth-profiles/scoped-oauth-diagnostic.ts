@@ -94,6 +94,7 @@ const BOUNDARIES = [
   "start-context-legacy",
   "start-context-cold",
   "catalog-deferred",
+  "model-auth-metadata",
   "acquisition",
   "initialize",
   "external-login",

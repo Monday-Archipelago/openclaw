@@ -127,8 +127,8 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     cfg: config,
     agentDir,
   };
-  const { automaticAuth, selectedAuth, missingProfileError } =
-    await withSqliteReadOnlyWorkerScope(async () => {
+  const { automaticAuth, selectedAuth, missingProfileError } = await withSqliteReadOnlyWorkerScope(
+    async () => {
       const automaticAuth = await resolveDynamicModelAuthProfile(lookup);
       const selectedAuth = await resolveDynamicModelAuthProfile({
         ...lookup,
@@ -142,7 +142,8 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
         (error: unknown) => error,
       );
       return { automaticAuth, selectedAuth, missingProfileError };
-    });
+    },
+  );
   // The known host model is a captured in-memory generation. The auth metadata
   // above used the actual read-only store owner against the isolated test path.
   const stores = createEmptyAgentDiscoveryStores();

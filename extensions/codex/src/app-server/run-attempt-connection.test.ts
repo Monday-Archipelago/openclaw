@@ -22,7 +22,6 @@ import * as providerCapabilities from "./provider-capabilities.js";
 import * as request from "./request.js";
 import { prepareCodexAttemptConnection } from "./run-attempt-connection.js";
 import { prepareCodexAttemptRuntime } from "./run-attempt-runtime.js";
-import { prepareCodexAttemptTools } from "./run-attempt-tool-setup.js";
 import {
   createCodexRuntimePlanFixture,
   createParams,
@@ -30,6 +29,7 @@ import {
   setupRunAttemptTestHooks,
   tempDir,
 } from "./run-attempt-test-harness.js";
+import { prepareCodexAttemptTools } from "./run-attempt-tool-setup.js";
 import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import * as nativeStart from "./scoped-native-start.js";
 import {
@@ -668,14 +668,14 @@ describe("prepareCodexAttemptConnection", () => {
     // Only physical effects are fenced. Real scope, order, catalog owner,
     // materializer, host auth planner, harness support and attempt preparation run.
     vi.spyOn(authProfile, "resolveCodexAppServerAuthProfileStore").mockResolvedValue(store);
-    const discovery = vi.spyOn(request, "withCodexAppServerJsonClient").mockRejectedValue(
-      new Error("unexpected discovery client"),
-    );
+    const discovery = vi
+      .spyOn(request, "withCodexAppServerJsonClient")
+      .mockRejectedValue(new Error("unexpected discovery client"));
     const nativeTools = vi.spyOn(nativeCatalog, "loadCodexAttemptNativeToolCatalog");
     const webProbe = vi.spyOn(providerCapabilities, "resolveCodexProviderWebSearchSupport");
-    const spawn = vi.spyOn(CodexAppServerClient, "start").mockRejectedValue(
-      new Error("unexpected physical spawn"),
-    );
+    const spawn = vi
+      .spyOn(CodexAppServerClient, "start")
+      .mockRejectedValue(new Error("unexpected physical spawn"));
     const packageStop = new ScopedOAuthDelegationError("unusable", "package-pin");
     const packageBoundary = vi
       .spyOn(nativeStart, "resolveScopedNativeStart")
@@ -688,98 +688,105 @@ describe("prepareCodexAttemptConnection", () => {
     });
     const load = vi.fn(harness.loadModelCatalog!);
     try {
-      await withSyntheticScopedNativeCodexPlanForTest({
-        harness: { ...harness, loadModelCatalog: load },
-        agentDir,
-        workspaceDir,
-        store,
-        model: {
-          ...params.model,
-          id: "gpt-5.6-sol",
-          name: "GPT-5.6 Sol",
-          provider: "openai",
-          api: "openai-chatgpt-responses",
-          baseUrl: "https://chatgpt.com/backend-api/codex",
-        },
-      }, async (fixture) => {
-        expect(load).toHaveBeenCalledOnce();
-        expect(await load.mock.results[0]?.value).toEqual({ entries: [] });
-        expect(fixture.selected).toEqual({ provider: "openai", model: "gpt-5.6-sol" });
-        expect(fixture.selectedRow).toMatchObject({ id: "gpt-5.6-sol" });
-        expect(fixture.selectedRow.nativeRuntime).toBeUndefined();
-        expect(fixture.harnessPolicy.runtime).toBe("codex");
-        expect(fixture.support.supported).toBe(true);
-        expect(fixture.prepared.attempts).toHaveLength(1);
-        expect(fixture.prepared.attempts[0]).toMatchObject({
-          kind: "profile",
-          profileId: fixture.profileId,
-        });
-        expect(fixture.runtimePlan.auth).toMatchObject({
-          forwardedAuthProfileId: fixture.profileId,
-          selectedAuthMode: "oauth",
-          modelRoute: {
+      await withSyntheticScopedNativeCodexPlanForTest(
+        {
+          harness: { ...harness, loadModelCatalog: load },
+          agentDir,
+          workspaceDir,
+          store,
+          model: {
+            ...params.model,
+            id: "gpt-5.6-sol",
+            name: "GPT-5.6 Sol",
             provider: "openai",
-            modelId: "gpt-5.6-sol",
             api: "openai-chatgpt-responses",
             baseUrl: "https://chatgpt.com/backend-api/codex",
-            authRequirement: "subscription",
           },
-        });
-        params.config = fixture.config;
-        params.modelId = fixture.selected.model;
-        params.model = fixture.model;
-        params.runtimePlan = fixture.runtimePlan;
-        params.authProfileId = fixture.profileId;
-        const connection = await prepareCodexAttemptConnection({
-          params,
-          options: { bindingStore: testCodexAppServerBindingStore },
-        });
-        try {
-          expect(connection.attemptClientFactory).toBe(createIsolatedCodexAppServerClient);
-          expect(connection.startupAuthRequirement).toBe("subscription");
-          expect(getCodexScopedNativeSnapshot(connection.startupPreparedAuth)).toBeDefined();
-          const runtime = await prepareCodexAttemptRuntime(connection);
+        },
+        async (fixture) => {
+          expect(load).toHaveBeenCalledOnce();
+          expect(await load.mock.results[0]?.value).toEqual({ entries: [] });
+          expect(fixture.selected).toEqual({ provider: "openai", model: "gpt-5.6-sol" });
+          expect(fixture.selectedRow).toMatchObject({ id: "gpt-5.6-sol" });
+          expect(fixture.selectedRow.nativeRuntime).toBeUndefined();
+          expect(fixture.harnessPolicy.runtime).toBe("codex");
+          expect(fixture.support.supported).toBe(true);
+          expect(fixture.prepared.attempts).toHaveLength(1);
+          expect(fixture.prepared.attempts[0]).toMatchObject({
+            kind: "profile",
+            profileId: fixture.profileId,
+          });
+          expect(fixture.runtimePlan.auth).toMatchObject({
+            forwardedAuthProfileId: fixture.profileId,
+            selectedAuthMode: "oauth",
+            modelRoute: {
+              provider: "openai",
+              modelId: "gpt-5.6-sol",
+              api: "openai-chatgpt-responses",
+              baseUrl: "https://chatgpt.com/backend-api/codex",
+              authRequirement: "subscription",
+            },
+          });
+          params.config = fixture.config;
+          params.modelId = fixture.selected.model;
+          params.model = fixture.model;
+          params.runtimePlan = fixture.runtimePlan;
+          params.authProfileId = fixture.profileId;
+          const connection = await prepareCodexAttemptConnection({
+            params,
+            options: { bindingStore: testCodexAppServerBindingStore },
+          });
           try {
-            expect(runtime.effectiveRuntimeModelId).toBe("gpt-5.6-sol");
-            expect(runtime.nativeToolSurfaceEnabled).toBe(false);
-            expect(runtime.nativeProviderWebSearchSupport).toBe("unsupported");
-            const tools = await prepareCodexAttemptTools(runtime);
+            expect(connection.attemptClientFactory).toBe(createIsolatedCodexAppServerClient);
+            expect(connection.startupAuthRequirement).toBe("subscription");
+            expect(getCodexScopedNativeSnapshot(connection.startupPreparedAuth)).toBeDefined();
+            const runtime = await prepareCodexAttemptRuntime(connection);
             try {
-              expect(discovery).not.toHaveBeenCalled();
-              expect(nativeTools).not.toHaveBeenCalled();
-              expect(webProbe).not.toHaveBeenCalled();
-              expect(spawn).not.toHaveBeenCalled();
-              expect(packageBoundary).not.toHaveBeenCalled();
-              const native = getCodexScopedNativeSnapshot(runtime.clientOptions.preparedAuth);
-              expect(native).toBeDefined();
-              expect(runtime.clientOptions.authBindingFingerprint).toBe(native?.nativeAccess.authFingerprint);
-              expect(JSON.stringify(runtime.clientOptions)).not.toContain("synthetic-plan-signature");
+              expect(runtime.effectiveRuntimeModelId).toBe("gpt-5.6-sol");
+              expect(runtime.nativeToolSurfaceEnabled).toBe(false);
+              expect(runtime.nativeProviderWebSearchSupport).toBe("unsupported");
+              const tools = await prepareCodexAttemptTools(runtime);
+              try {
+                expect(discovery).not.toHaveBeenCalled();
+                expect(nativeTools).not.toHaveBeenCalled();
+                expect(webProbe).not.toHaveBeenCalled();
+                expect(spawn).not.toHaveBeenCalled();
+                expect(packageBoundary).not.toHaveBeenCalled();
+                const native = getCodexScopedNativeSnapshot(runtime.clientOptions.preparedAuth);
+                expect(native).toBeDefined();
+                expect(runtime.clientOptions.authBindingFingerprint).toBe(
+                  native?.nativeAccess.authFingerprint,
+                );
+                expect(JSON.stringify(runtime.clientOptions)).not.toContain(
+                  "synthetic-plan-signature",
+                );
 
-              // Deliberately stop the sole allowed acquisition at the package
-              // boundary; a second attempt must fail before package resolution.
-              await expect(connection.attemptClientFactory(runtime.clientOptions)).rejects.toBe(
-                packageStop,
-              );
-              expect(packageBoundary).toHaveBeenCalledOnce();
-              await expect(
-                connection.attemptClientFactory(runtime.clientOptions),
-              ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
-              expect(packageBoundary).toHaveBeenCalledOnce();
-              expect(spawn).not.toHaveBeenCalled();
-              expect(store.profiles).toEqual({});
+                // Deliberately stop the sole allowed acquisition at the package
+                // boundary; a second attempt must fail before package resolution.
+                await expect(connection.attemptClientFactory(runtime.clientOptions)).rejects.toBe(
+                  packageStop,
+                );
+                expect(packageBoundary).toHaveBeenCalledOnce();
+                await expect(
+                  connection.attemptClientFactory(runtime.clientOptions),
+                ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
+                expect(packageBoundary).toHaveBeenCalledOnce();
+                expect(spawn).not.toHaveBeenCalled();
+                expect(store.profiles).toEqual({});
+              } finally {
+                await tools.disposeTools("test");
+              }
             } finally {
-              await tools.disposeTools("test");
+              runtime.nativeExecutionPolicy.release();
             }
           } finally {
-            runtime.nativeExecutionPolicy.release();
+            connection.cancellation.dispose();
+            connection.releaseModelExecution();
+            connection.releaseSandboxContext();
+            connection.releaseBindingAuthority();
           }
-        } finally {
-          connection.cancellation.dispose();
-          connection.releaseModelExecution();
-          connection.releaseSandboxContext();
-          connection.releaseBindingAuthority();
-        }
-      });
+        },
+      );
     } finally {
       await harness.dispose?.();
     }

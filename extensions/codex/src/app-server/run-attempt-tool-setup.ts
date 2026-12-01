@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { formatStageTimings } from "openclaw/plugin-sdk/time-runtime";
+import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
 import { resolveCodexPluginsPolicy, shouldAutoApproveCodexAppServerApprovals } from "./config.js";
 import {
@@ -160,9 +161,10 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   const scheduledAppAuthoritySourceRef: {
     current?: Omit<Parameters<typeof captureScheduledCodexAppAuthority>[0], "auth">;
   } = {};
+  const scopedNative = getCodexScopedNativeSnapshot(connection.startupPreparedAuth);
   const preparedChatgptAuth =
     connection.startupPreparedAuth?.kind === "profile" &&
-    connection.startupPreparedAuth.snapshot?.loginParams.type === "chatgptAuthTokens" &&
+    connection.startupPreparedAuth.snapshot?.loginParams?.type === "chatgptAuthTokens" &&
     connection.startupPreparedAuth.snapshot.chatgptAccountId
       ? {
           kind: "prepared-profile" as const,
@@ -182,6 +184,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   const scheduledCodexAppAuth = preparedChatgptAuth ?? configuredAppServerAuth;
   const appPolicy = resolveCodexPluginsPolicy(pluginConfig);
   const codexAppsMayBeVisible =
+    !scopedNative &&
     !isCodexResponsesOAuth(connection.startupPreparedAuth) &&
     appPolicy.enabled &&
     (appPolicy.allowAllPlugins || appPolicy.pluginPolicies.some((entry) => entry.enabled));
@@ -268,7 +271,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         }
       : {}),
   };
-  const nativeSpecs = await loadCodexAttemptNativeToolCatalog({
+  // A scoped attempt owns one disposable process and never resumes a
+  // catalog from a separate native client.
+  const nativeSpecs = scopedNative ? undefined : await loadCodexAttemptNativeToolCatalog({
     binding: mutable.startupBinding,
     ephemeral: isIncognitoSessionKey(params.sessionKey),
     authority: connection.authority,

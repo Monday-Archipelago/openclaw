@@ -9,6 +9,7 @@ import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
 import { assertScopedNativeStartRequest } from "./scoped-native-start.js";
 import { getLeasedSharedCodexAppServerClient } from "./shared-client.js";
+import { resolveCodexAppServerClientStartContext } from "./shared-client-start-context.js";
 import { createClientHarness, waitForHarnessRequest } from "./test-support.js";
 
 const delegated = vi.hoisted(() => ({ get: vi.fn(), capture: vi.fn() }));
@@ -127,6 +128,28 @@ describe("native scoped auth integration boundaries", () => {
       }),
     ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION" });
     expect(access.readAccessAtWrite).not.toHaveBeenCalled();
+  });
+
+  it("rejects cold or mismatched native start context without consuming the capability", async () => {
+    const { access } = capability();
+    const preparedAuth = await prepare();
+    const opts = {
+      preparedAuth,
+      authRequirement: "subscription" as const,
+      startOptions: start,
+      agentDir: "/synthetic",
+    };
+    for (const [options, home] of [
+      [{ authProfileId: profileId, startOptions: start, agentDir: "/synthetic" }, undefined],
+      [opts, undefined],
+      [{ ...opts, authProfileId: profileId }, "/synthetic/private"],
+      [{ ...opts, authBindingFingerprint: "wrong-proof" }, "/synthetic/private"],
+    ] as const) {
+      await expect(resolveCodexAppServerClientStartContext(options, performance.now(), home))
+        .rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
+    }
+    expect(access.readAccessAtWrite).not.toHaveBeenCalled();
+    expect(access.reserveRetirement).not.toHaveBeenCalled();
   });
 
   it("reads only at dedicated login, verifies subscription, and terminates refresh", async () => {

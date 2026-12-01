@@ -1,5 +1,9 @@
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
+import {
+  getScopedOAuthCandidate,
+  reportScopedOAuthBoundary,
+  type ModelCatalogEntry,
+} from "openclaw/plugin-sdk/agent-runtime";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
   resolveCodexAppServerAuthProfileId,
@@ -124,6 +128,14 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       const authProfileId = authProfileStore
         ? resolveCodexAppServerAuthProfileId({ store: authProfileStore, config: params.config })
         : undefined;
+      // A scoped native marker is not a catalog login. Only the strict attempt
+      // may consume its capability, in its one exclusive pinned child. Leave
+      // configured/bundled model resolution to the host; do not publish native
+      // account readiness or acquire a discovery client (even for denied markers).
+      if (getScopedOAuthCandidate(authProfileId)?.route === "native-codex") {
+        reportScopedOAuthBoundary("catalog-deferred", "passed");
+        return { entries: [] };
+      }
       // SIWC's public provider owns the account model list. Native Codex sees only a
       // placeholder API key here, so its bundled catalog cannot describe that account.
       if (isCodexResponsesOAuthCredential(authProfileStore?.profiles[authProfileId ?? ""])) {

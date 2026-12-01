@@ -17,6 +17,7 @@ import {
 } from "./attempt-client-cleanup.js";
 import { buildCodexPluginThreadConfigEligibilityLogData } from "./attempt-diagnostics.js";
 import { verifyStartupArtifact } from "./attempt-runtime-artifact.js";
+import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import { CodexAppServerStartupError, withCodexStartupTimeout } from "./attempt-timeouts.js";
 import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -196,7 +197,9 @@ export async function startCodexAttemptThread(params: {
         const pluginStartupPolicy = resolveCodexPluginThreadConfigStartupPolicy({
           pluginConfig: params.pluginConfig,
           nativeToolSurfaceEnabled: params.nativeToolSurfaceEnabled,
-          hostedAppsSupported: !isCodexResponsesOAuth(params.clientOptions.preparedAuth),
+          hostedAppsSupported:
+            !getCodexScopedNativeSnapshot(params.clientOptions.preparedAuth) &&
+            !isCodexResponsesOAuth(params.clientOptions.preparedAuth),
           scheduledRuntimeAuthority: params.buildAttemptParams().scheduledRuntimeAuthority,
         });
         const { pluginThreadConfigRequired, resolvedPluginPolicy, enabledPluginConfigKeys } =
@@ -293,6 +296,7 @@ export async function startCodexAttemptThread(params: {
               agentDir: params.agentDir,
               authProfileId: startupRuntimeAuthProfileId,
               authMode:
+                getCodexScopedNativeSnapshot(params.clientOptions.preparedAuth) ||
                 params.clientOptions.preparedAuth?.kind === "api-key" ||
                 isCodexResponsesOAuth(params.clientOptions.preparedAuth)
                   ? "prepared-api-key"

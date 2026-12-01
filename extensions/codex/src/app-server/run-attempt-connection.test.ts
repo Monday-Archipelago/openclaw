@@ -720,6 +720,14 @@ describe("prepareCodexAttemptConnection", () => {
               authProfileMode: "oauth",
             });
             expect(fixture.selectedAuth).toEqual(fixture.automaticAuth);
+            expect(fixture.missingProfileError).toMatchObject({
+              code: "selected_auth_profile_unavailable",
+            });
+            expect(fixture.model).toMatchObject({
+              id: "gpt-5.6-sol",
+              api: "openai-chatgpt-responses",
+              baseUrl: "https://chatgpt.com/backend-api/codex",
+            });
             expect(fixture.harnessPolicy.runtime).toBe("codex");
             expect(fixture.support.supported).toBe(true);
             expect(fixture.prepared.attempts).toHaveLength(1);

@@ -118,8 +118,6 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     agentId: "main",
     env: {},
   });
-  // Use the same model materializer as the runtime, backed by an in-memory
-  // generation of the known model. No provider dynamic discovery or disk store.
   // Exercise the credential-scoped metadata seam used before the auth plan
   // exists, and again when the selected ID is forwarded without a prepared mode.
   // Neither lookup is allowed to materialize a physical OAuth row.
@@ -129,12 +127,24 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     cfg: config,
     agentDir,
   };
-  const automaticAuth = await withSqliteReadOnlyWorkerScope(() =>
-    resolveDynamicModelAuthProfile(lookup),
-  );
-  const selectedAuth = await withSqliteReadOnlyWorkerScope(() =>
-    resolveDynamicModelAuthProfile({ ...lookup, authProfileId: automaticAuth.authProfileId }),
-  );
+  const { automaticAuth, selectedAuth, missingProfileError } =
+    await withSqliteReadOnlyWorkerScope(async () => {
+      const automaticAuth = await resolveDynamicModelAuthProfile(lookup);
+      const selectedAuth = await resolveDynamicModelAuthProfile({
+        ...lookup,
+        authProfileId: automaticAuth.authProfileId,
+      });
+      const missingProfileError: unknown = await resolveDynamicModelAuthProfile({
+        ...lookup,
+        authProfileId: "openai:synthetic-missing",
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      return { automaticAuth, selectedAuth, missingProfileError };
+    });
+  // The known host model is a captured in-memory generation. The auth metadata
+  // above used the actual read-only store owner against the isolated test path.
   const stores = createEmptyAgentDiscoveryStores();
   const modelRegistry = stores.modelRegistry.fork(
     stores.authStorage,
@@ -150,14 +160,15 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     skipProviderRuntimeHooks: true,
     modelIdSource: "selected",
   });
-  if (!resolved.model) {
+  const resolvedModel = resolved.model;
+  if (!resolvedModel) {
     throw new Error(resolved.error);
   }
   const prepared = prepareAgentRuntimeAuth({
     provider: resolved.logicalRef.provider,
     modelId: resolved.logicalRef.model,
-    modelApi: resolved.model.api,
-    modelBaseUrl: resolved.model.baseUrl,
+    modelApi: resolvedModel.api,
+    modelBaseUrl: resolvedModel.baseUrl,
     observedRoutes: catalog.routeVariants.filter(
       (row) => row.provider === selected.provider && row.id === selected.model,
     ),
@@ -184,7 +195,7 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     config,
     workspaceDir,
     metadataSnapshot,
-    getModel: () => resolved.model,
+    getModel: () => resolvedModel,
     nativeModelOwned: false,
     providerUsesProfileScopedModelMetadata: true,
     resolveModel: ({ config: routedConfig, authProfileId, authProfileMode }) =>
@@ -237,6 +248,7 @@ async function prepareFixture(input: FixtureInput, profileId: string) {
     selectedRow,
     automaticAuth,
     selectedAuth,
+    missingProfileError,
     harnessPolicy,
     support,
     prepared,

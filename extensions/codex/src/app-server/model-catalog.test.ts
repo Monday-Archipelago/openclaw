@@ -13,7 +13,10 @@ vi.mock("./models.js", async (importOriginal) => ({
 }));
 vi.mock("./native-auth.js", () => ({ probeCodexNativeAuth: vi.fn() }));
 
-const scoped = vi.hoisted(() => ({ get: vi.fn(), selectedProfile: undefined as string | undefined }));
+const scoped = vi.hoisted(() => ({
+  get: vi.fn(),
+  selectedProfile: undefined as string | undefined,
+}));
 vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
   getScopedOAuthCandidate: scoped.get,
@@ -234,7 +237,10 @@ describe("Codex app-server model catalog", () => {
     const readParams = { ...params, provider: "openai", modelId: "synthetic-opaque" };
     listModelsMock.mockResolvedValue(opaqueCatalog());
     await owner.load(params, undefined);
-    expect(owner.read(readParams, undefined)).toEqual({ accountType: "apiKey", authMode: "api_key" });
+    expect(owner.read(readParams, undefined)).toEqual({
+      accountType: "apiKey",
+      authMode: "api_key",
+    });
 
     scoped.get.mockImplementation((id) =>
       id === profileId ? { profileId, provider: "openai", route: "native-codex" } : undefined,

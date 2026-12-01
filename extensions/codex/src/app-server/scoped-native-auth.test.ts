@@ -9,8 +9,8 @@ import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
 import * as nativeStart from "./scoped-native-start.js";
 import { assertScopedNativeStartRequest } from "./scoped-native-start.js";
-import { getLeasedSharedCodexAppServerClient } from "./shared-client.js";
 import { resolveCodexAppServerClientStartContext } from "./shared-client-start-context.js";
+import { getLeasedSharedCodexAppServerClient } from "./shared-client.js";
 import { createClientHarness, waitForHarnessRequest } from "./test-support.js";
 
 const delegated = vi.hoisted(() => ({ get: vi.fn(), capture: vi.fn() }));
@@ -166,7 +166,9 @@ describe("native scoped auth integration boundaries", () => {
     };
     // Package resolution is separately tested; exercise the production start
     // context with the same handoff and binding used by the strict attempt.
-    const resolve = vi.spyOn(nativeStart, "resolveScopedNativeStart").mockResolvedValue(resolvedStart);
+    const resolve = vi
+      .spyOn(nativeStart, "resolveScopedNativeStart")
+      .mockResolvedValue(resolvedStart);
     try {
       const context = await resolveCodexAppServerClientStartContext(
         {

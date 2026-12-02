@@ -130,6 +130,7 @@ async function main() {
       "https://api.openai.com/auth": {
         chatgpt_account_id: accountId,
         chatgpt_plan_type: "pro",
+        ...(negotiateHttp ? { chatgpt_user_id: "synthetic-user" } : {}),
       },
       fixture: canary,
     }),
@@ -162,6 +163,12 @@ async function main() {
   let proxyConnectAttempts = 0;
   let startupRouteMatched = false;
   let accountReadMatched = false;
+  let workspaceRoutingMatched = false;
+  let workspaceDiscoveryRequests = 0;
+  let exactDiscoveryAuthorization = false;
+  let controlPlaneOtherRequests = 0;
+  let controlPlaneViolation = false;
+  let rpcFailureKind = "none";
   let threadStarted = false;
   let turnStarted = false;
   let negotiationRpcFailed = false;
@@ -170,6 +177,51 @@ async function main() {
     req.headers.authorization === "Bearer " + accessToken &&
     req.headers["chatgpt-account-id"] === accountId;
 
+  // Match the pinned app-server tests' workspace routing and config mocks.
+  // Keep discovery on a different loopback origin from model inference:
+  // native workspace resolution can replace the origin of a workspace-bound
+  // provider, but must not replace the explicit, distinct local model relay.
+  const controlPlane = negotiateHttp
+    ? createServer((req, res) => {
+        req.resume();
+        const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        const json = (status, body) =>
+          res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+        if (
+          req.method === "GET" &&
+          (pathname === "/backend-api/wham/accounts/check" || pathname === "/api/codex/accounts/check")
+        ) {
+          workspaceDiscoveryRequests++;
+          if (!exactAuthorization(req)) {
+            controlPlaneViolation = true;
+            json(403, {});
+            return;
+          }
+          exactDiscoveryAuthorization = true;
+          json(200, {
+            accounts: [
+              {
+                id: accountId,
+                workspace_backend_origin: "https://chatgpt.com",
+                account_routing_override: "NO_CONSTRAINT",
+              },
+            ],
+          });
+          return;
+        }
+        if (req.method === "GET" && pathname === "/backend-api/wham/config/bundle") {
+          json(200, {});
+          return;
+        }
+        if (req.method === "GET" && pathname === "/backend-api/wham/settings/user") {
+          json(200, { commit_attribution_enabled: false });
+          return;
+        }
+        controlPlaneOtherRequests++;
+        independentOauthRefreshObserved ||= pathname.includes("oauth/token");
+        res.writeHead(404).end();
+      })
+    : undefined;
   const server = createServer((req, res) => {
     localStubRequestCount += 1;
     independentOauthRefreshObserved ||= Boolean(req.url?.includes("oauth/token"));
@@ -313,6 +365,20 @@ async function main() {
       throw new Error("fixture server did not bind");
     }
     const baseUrl = "http://127.0.0.1:" + address.port;
+    let controlPlaneUrl = baseUrl;
+    if (controlPlane) {
+      await bounded(
+        new Promise((resolve, reject) => {
+          controlPlane.once("error", reject);
+          controlPlane.listen(0, "127.0.0.1", resolve);
+        }),
+      );
+      const controlAddress = controlPlane.address();
+      if (!controlAddress || typeof controlAddress === "string") {
+        throw new Error("fixture control plane did not bind");
+      }
+      controlPlaneUrl = "http://127.0.0.1:" + controlAddress.port + "/backend-api";
+    }
     child = spawn(
       "/usr/bin/strace",
       [
@@ -329,7 +395,7 @@ async function main() {
         "app-server",
         "--stdio",
         "-c",
-        "chatgpt_base_url=" + JSON.stringify(baseUrl),
+        "chatgpt_base_url=" + JSON.stringify(controlPlaneUrl),
         "-c",
         "model=" + JSON.stringify(model),
         ...(negotiateHttp
@@ -430,6 +496,29 @@ async function main() {
         if (waiter) {
           pending.delete(frame.id);
           if (frame.error) {
+            // Match only complete known source messages. Never retain or print
+            // the native error, its data, or any dynamic message fragment.
+            if (negotiateHttp) {
+              switch (frame.error.message) {
+                case "workspace routing discovery failed":
+                  rpcFailureKind = "workspace-discovery";
+                  break;
+                case "selected workspace missing from routing discovery":
+                  rpcFailureKind = "workspace-missing";
+                  break;
+                case "workspace routing discovery unauthorized (401)":
+                  rpcFailureKind = "workspace-unauthorized";
+                  break;
+                case "workspace backend must use an HTTPS origin without credentials":
+                  rpcFailureKind = "workspace-origin";
+                  break;
+                case "workspace routing discovery timed out":
+                  rpcFailureKind = "workspace-timeout";
+                  break;
+                default:
+                  rpcFailureKind = "other-rpc";
+              }
+            }
             waiter.reject(new Error("fixture RPC denied"));
           } else {
             waiter.resolve(frame.result);
@@ -470,6 +559,7 @@ async function main() {
         const config = await request("config/read", { cwd: root, includeLayers: false });
         startupRouteMatched =
           config?.config?.openai_base_url === baseUrl + inferencePrefix &&
+          config?.config?.chatgpt_base_url === controlPlaneUrl &&
           config?.config?.model_provider === "openai" &&
           config?.config?.model === model;
         if (!startupRouteMatched) {
@@ -477,8 +567,13 @@ async function main() {
         }
         negotiationPhase = "account-read";
         const account = await request("account/read", { refreshToken: false });
-        accountReadMatched = account?.account?.type === "chatgpt";
-        if (!accountReadMatched) {
+        accountReadMatched =
+          account?.account?.type === "chatgpt" && account?.requiresOpenaiAuth === true;
+        workspaceRoutingMatched =
+          account?.workspaceRouting?.chatgptAccountId === accountId &&
+          account?.workspaceRouting?.backendOrigin === "https://chatgpt.com" &&
+          account?.workspaceRouting?.accountRoutingOverride === "no_constraint";
+        if (!accountReadMatched || !workspaceRoutingMatched) {
           throw new Error("fixture external auth not installed");
         }
       }
@@ -552,8 +647,14 @@ async function main() {
         ? {
             negotiationPhase,
             negotiationRpcFailed,
+            rpcFailureKind,
             startupRouteMatched,
             accountReadMatched,
+            workspaceRoutingMatched,
+            workspaceDiscoveryRequests,
+            exactDiscoveryAuthorization,
+            controlPlaneOtherRequests,
+            controlPlaneViolation,
             threadStarted,
             turnStarted,
             upgradeAttempts,
@@ -589,6 +690,10 @@ async function main() {
       (!negotiateHttp ||
         (startupRouteMatched &&
           accountReadMatched &&
+          workspaceRoutingMatched &&
+          workspaceDiscoveryRequests > 0 &&
+          exactDiscoveryAuthorization &&
+          !controlPlaneViolation &&
           threadStarted &&
           !negotiationRpcFailed &&
           upgradeAttempts === 1 &&
@@ -615,9 +720,14 @@ async function main() {
     try {
       await retireGroup();
     } finally {
-      server.closeAllConnections();
-      if (server.listening) {
-        await bounded(new Promise((resolve) => server.close(resolve)), 5_000);
+      for (const listener of [server, controlPlane]) {
+        if (!listener) {
+          continue;
+        }
+        listener.closeAllConnections();
+        if (listener.listening) {
+          await bounded(new Promise((resolve) => listener.close(resolve)), 5_000);
+        }
       }
       await rm(root, { recursive: true, force: true });
     }

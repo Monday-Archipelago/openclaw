@@ -2,6 +2,8 @@
 
 // Adapted from Monday-claw's source handoff, PR #4 comment 7262400883.
 // Original experiment: comment 7262043124. This adapted version is not yet run.
+// Optional --http-negotiation exercises the pinned client's explicit 426
+// handling before an authenticated HTTP inference. Still synthetic/loopback-only.
 // Explicit Linux-only experiment; do not run against a live Gateway or user home.
 // From the repository root, with the pinned dependency installed:
 //   unshare --user --map-root-user --net sh -c 'ip link set lo up && node scripts/codex-0164-external-auth-fixture.mjs'
@@ -100,6 +102,7 @@ async function main() {
     throw new Error("fixture requires Linux");
   }
   await assertLoopbackOnly();
+  const negotiateHttp = process.argv.slice(2).includes("--http-negotiation");
   const require = createRequire(new URL("../extensions/codex/package.json", import.meta.url));
   const codex = require.resolve("@openai/codex/bin/codex.js");
   const manifest = JSON.parse(await readFile(join(dirname(codex), "..", "package.json"), "utf8"));
@@ -143,14 +146,72 @@ async function main() {
   let localStubRequestCount = 0;
   let independentOauthRefreshObserved = false;
   let terminateTimer;
+  const inferencePrefix = "/fixture/backend-api/codex";
+  const inferencePath = inferencePrefix + "/responses";
+  let negotiatedUpgrades = 0;
+  let httpInferenceCount = 0;
+  let exactNegotiatedAuthorization = false;
+  let exactInferenceAuthorization = false;
+  let negotiationViolation = false;
+  const exactAuthorization = (req) =>
+    req.headers.authorization === "Bearer " + accessToken &&
+    req.headers["chatgpt-account-id"] === accountId;
 
   const server = createServer((req, res) => {
     localStubRequestCount += 1;
     independentOauthRefreshObserved ||= Boolean(req.url?.includes("oauth/token"));
     req.resume();
+    if (negotiateHttp) {
+      // Other native control-plane calls do not count as inference and must
+      // not trigger a misleading unauthorized-refresh proof.
+      if (req.url !== inferencePath) {
+        res.writeHead(404).end();
+        return;
+      }
+      httpInferenceCount++;
+      exactInferenceAuthorization = exactAuthorization(req);
+      if (
+        req.method !== "POST" ||
+        negotiatedUpgrades !== 1 ||
+        httpInferenceCount !== 1 ||
+        !exactInferenceAuthorization
+      ) {
+        negotiationViolation = true;
+        res.writeHead(403).end();
+        return;
+      }
+    }
     res.writeHead(401, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: { message: "synthetic unauthorized" } }));
   });
+  if (negotiateHttp) {
+    server.on("upgrade", (req, socket, head) => {
+      // Deliberately no native upstream WS socket, even in this isolated fixture.
+      if (
+        req.url !== inferencePath ||
+        req.method !== "GET" ||
+        req.headers.upgrade?.toLowerCase() !== "websocket" ||
+        head.length !== 0 ||
+        negotiatedUpgrades !== 0 ||
+        httpInferenceCount !== 0 ||
+        !exactAuthorization(req)
+      ) {
+        negotiationViolation = true;
+        socket.destroy();
+        return;
+      }
+      negotiatedUpgrades++;
+      exactNegotiatedAuthorization = true;
+      const body = "Scoped native inference uses HTTP.";
+      socket.end(
+        "HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: " +
+          Buffer.byteLength(body) +
+          "\r\n\r\n" +
+          body,
+        () => socket.destroy(),
+      );
+    });
+  }
 
   function signalGroup(signal) {
     if (!child?.pid) {
@@ -376,6 +437,7 @@ async function main() {
         approvalPolicy: "never",
         sandbox: "read-only",
         ephemeral: true,
+        ...(negotiateHttp ? { config: { openai_base_url: baseUrl + inferencePrefix } } : {}),
       });
       if (!retiredOnRefresh && typeof started?.thread?.id === "string") {
         await request("turn/start", {
@@ -420,6 +482,15 @@ async function main() {
       refreshReason: refreshReason ?? "none",
       terminalDenialObserved,
       localStubRequestCount,
+      ...(negotiateHttp
+        ? {
+            negotiatedUpgrades,
+            httpInferenceCount,
+            exactNegotiatedAuthorization,
+            exactInferenceAuthorization,
+            negotiationViolation,
+          }
+        : {}),
       independentOauthRefreshObserved,
       nonLoopbackNetworkObserved,
       traceObserved: trace.includes("connect("),
@@ -440,6 +511,12 @@ async function main() {
       result.refreshReason === "unauthorized" &&
       result.terminalDenialObserved &&
       result.localStubRequestCount > 0 &&
+      (!negotiateHttp ||
+        (negotiatedUpgrades === 1 &&
+          httpInferenceCount === 1 &&
+          exactNegotiatedAuthorization &&
+          exactInferenceAuthorization &&
+          !negotiationViolation)) &&
       result.traceObserved &&
       !result.independentOauthRefreshObserved &&
       !result.nonLoopbackNetworkObserved &&

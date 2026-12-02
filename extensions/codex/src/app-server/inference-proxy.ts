@@ -91,6 +91,11 @@ export async function createCodexInferenceProxy(params: {
     params.scopedNative.deny();
   }
   let nativeAuthRejected = false;
+  // Scoped native Codex 0.164.0 has built-in WebSocket support regardless of
+  // the removed responses_websockets feature. Its local 426 negotiation can
+  // select HTTP before any upstream connection or model effect is admitted.
+  let scopedNativeHttpSelected = false;
+  let scopedNativeHttpStarted = false;
   const lifetime = new AbortController();
   const assertCurrent = () => {
     lifetime.signal.throwIfAborted();
@@ -269,6 +274,9 @@ export async function createCodexInferenceProxy(params: {
         }
         if (req.method !== "POST") {
           throw new Error(FAILURE);
+        }
+        if (params.scopedNative) {
+          scopedNativeHttpStarted = true;
         }
         resident = reserveResident(socket, signal, deadlineAtMs);
         const admitted = resident && (await resident.ready);
@@ -489,11 +497,38 @@ export async function createCodexInferenceProxy(params: {
       const failHandshake = () => finish(performance.now() >= deadlineAtMonotonicMs ? 504 : 502);
       try {
         const { target, path } = resolveTarget(req);
-        if (params.oauth || params.scopedNative) {
-          if (params.scopedNative) {
+        if (params.scopedNative) {
+          // The pinned native client treats HTTP 426 during both preconnect
+          // and stream setup as an explicit HTTP transport selection. No WS
+          // upstream socket or response.create is ever opened here. In
+          // particular this is not recovery from an upstream auth error.
+          // Only the exact private subscription route can negotiate once,
+          // before any HTTP attempt. Later upgrade/replay attempts retire it.
+          if (
+            scopedNativeHttpSelected ||
+            scopedNativeHttpStarted ||
+            req.method !== "GET" ||
+            req.headers.upgrade?.toLowerCase() !== "websocket" ||
+            head.length !== 0
+          ) {
             reportScopedOAuthBoundary("inference-relay-websocket", "unusable");
             params.scopedNative.deny();
           }
+          const headers = relayHeaders(req.headers);
+          assertCurrent();
+          params.scopedNative.assertAuthorization(
+            headers.authorization,
+            headers["chatgpt-account-id"],
+          );
+          scopedNativeHttpSelected = true;
+          rejectWebSocketUpgrade(socket, {
+            status: 426,
+            body: { contentType: "text/plain", text: "Scoped native inference uses HTTP." },
+          });
+          reportScopedOAuthBoundary("inference-relay-http-selected", "passed");
+          return;
+        }
+        if (params.oauth) {
           throw new Error(FAILURE);
         }
         if (path !== "/responses" && path !== "/guardian" && path !== "/guardian-classifier") {

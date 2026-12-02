@@ -136,6 +136,7 @@ const BOUNDARIES = [
   "inference-relay-401",
   "inference-relay-403",
   "inference-relay-websocket",
+  "inference-relay-http-selected",
   "inference-relay-owner",
   "inference-relay-failure",
   "inference-relay-arrival",

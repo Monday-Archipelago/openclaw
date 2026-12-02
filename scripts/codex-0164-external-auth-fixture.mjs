@@ -572,7 +572,7 @@ async function main() {
         workspaceRoutingMatched =
           account?.workspaceRouting?.chatgptAccountId === accountId &&
           account?.workspaceRouting?.backendOrigin === "https://chatgpt.com" &&
-          account?.workspaceRouting?.accountRoutingOverride === "no_constraint";
+          account?.workspaceRouting?.accountRoutingOverride === "NO_CONSTRAINT";
         if (!accountReadMatched || !workspaceRoutingMatched) {
           throw new Error("fixture external auth not installed");
         }

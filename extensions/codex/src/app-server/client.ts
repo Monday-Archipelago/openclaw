@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { ScopedOAuthDelegationError } from "openclaw/plugin-sdk/agent-runtime";
+import {
+  reportScopedOAuthBoundary,
+  ScopedOAuthDelegationError,
+} from "openclaw/plugin-sdk/agent-runtime";
 import { coerceErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { CodexCatalogPreviewCache } from "../session-catalog-native-projection.js";
@@ -56,6 +59,7 @@ import type { CodexRequestWaiterFinished } from "./request-observation.js";
 import {
   isCodexAppServerOverloadError,
   CodexAppServerLocalRequestCancellationError,
+  CodexAppServerRpcError,
 } from "./rpc-error.js";
 import { CodexServerRequests, type CodexServerRequestHandler } from "./server-requests.js";
 import { getCodexAppServerRegisteredTransportIdentity } from "./transport-process-registration.js";
@@ -68,6 +72,40 @@ import {
   type CodexAppServerCloseResult,
   type CodexAppServerTransport,
 } from "./transport.js";
+
+/** Map only known protocol methods to fixed diagnostics; never forward a wire method string. */
+function scopedNativeEffectBoundary(method: string) {
+  switch (method) {
+    case "initialize":
+      return "ipc-initialize";
+    case "account/read":
+      return "ipc-account-read";
+    case "config/read":
+      return "ipc-config-read";
+    case "configRequirements/read":
+      return "ipc-config-requirements";
+    case "skills/list":
+      return "ipc-skills-list";
+    case "thread/start":
+      return "ipc-thread-start";
+    case "thread/resume":
+      return "ipc-thread-resume";
+    case "thread/fork":
+      return "ipc-thread-fork";
+    case "thread/read":
+      return "ipc-thread-read";
+    case "thread/unsubscribe":
+      return "ipc-thread-unsubscribe";
+    case "thread/inject_items":
+      return "ipc-thread-inject";
+    case "turn/start":
+      return "ipc-turn-start";
+    case "turn/interrupt":
+      return "ipc-turn-interrupt";
+    default:
+      return "ipc-other-request";
+  }
+}
 
 const CODEX_APP_SERVER_STDERR_TAIL_MAX = 2_000;
 const CODEX_APP_SERVER_OVERLOAD_MAX_RETRIES = 3;
@@ -159,6 +197,7 @@ export class CodexAppServerClient {
   private readonly closeMessageReader: () => void;
   private readonly decoder = new CodexAppServerMessageDecoder((value, error, fragments) => {
     if (this.scopedNativeAcquisition) {
+      reportScopedOAuthBoundary("ipc-decode", "unusable");
       this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
       return;
     }
@@ -252,6 +291,7 @@ export class CodexAppServerClient {
       if (!this.scopedNativeAcquisition.containsAccess(value)) {
         return false;
       }
+      reportScopedOAuthBoundary("ipc-echo", "unusable");
     } catch {
       // Authority loss is terminal even during unsolicited native output.
     }
@@ -261,6 +301,12 @@ export class CodexAppServerClient {
 
   private constructor(child: CodexAppServerTransport) {
     this.child = child;
+    const closeTransportFailure = (error: Error) => {
+      if (this.scopedNativeAcquisition && !this.closed) {
+        reportScopedOAuthBoundary("ipc-transport", "unusable");
+      }
+      this.closeWithError(error);
+    };
     this.closeMessageReader = listenCodexAppServerLines(
       child.stdout,
       (line) => {
@@ -275,9 +321,9 @@ export class CodexAppServerClient {
         }
         return this.handleParsedMessage(this.decoder.parse(line.toString("utf8")));
       },
-      (error) => this.closeWithError(toStringifiedError(error)),
+      (error) => closeTransportFailure(toStringifiedError(error)),
     );
-    child.stdout.on("error", (error) => this.closeWithError(toStringifiedError(error)));
+    child.stdout.on("error", (error) => closeTransportFailure(toStringifiedError(error)));
     observeCodexAppServerStderr(child.stderr, (chunk) => {
       // Scoped external auth never exports raw native stderr/diagnostics.
       if (this.scopedNativeAcquisition) {
@@ -287,10 +333,10 @@ export class CodexAppServerClient {
       this.stderrTail = appendBoundedTail(this.stderrTail, text, CODEX_APP_SERVER_STDERR_TAIL_MAX);
       return text;
     });
-    child.once("error", (error) => this.closeWithError(toStringifiedError(error)));
+    child.once("error", (error) => closeTransportFailure(toStringifiedError(error)));
     child.once("exit", (code, signal) => {
       this.transportExited = true;
-      this.closeWithError(
+      closeTransportFailure(
         child.startupFailure?.error ?? buildCodexAppServerExitError(code, signal, this.stderrTail),
       );
     });
@@ -298,7 +344,7 @@ export class CodexAppServerClient {
     // stream. When the child process terminates abruptly the pipe can break
     // before the "exit" event fires, so a pending writeMessage() produces an
     // asynchronous error on stdin that would otherwise crash the gateway.
-    child.stdin.on?.("error", (error) => this.closeWithError(toStringifiedError(error)));
+    child.stdin.on?.("error", (error) => closeTransportFailure(toStringifiedError(error)));
   }
 
   static async start(
@@ -540,8 +586,12 @@ export class CodexAppServerClient {
     params: unknown,
     options: RequestOptions,
   ): Promise<T> {
+    const boundary = scopedNativeEffectBoundary(method);
     try {
       if (method === "account/login/start" || method === "account/logout") {
+        if (this.scopedNativeAcquisition) {
+          reportScopedOAuthBoundary("ipc-policy-account", "unusable");
+        }
         throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
       }
       this.assertScopedExternalAuthCurrent();
@@ -564,8 +614,19 @@ export class CodexAppServerClient {
         1,
       );
       this.assertScopedExternalAuthCurrent();
+      if (this.scopedNativeAcquisition) {
+        reportScopedOAuthBoundary(boundary, "passed");
+      }
       return result;
     } catch (error) {
+      if (this.scopedNativeAcquisition) {
+        reportScopedOAuthBoundary(boundary, "unusable");
+        if (error instanceof CodexAppServerRpcError) {
+          reportScopedOAuthBoundary("ipc-rpc-rejected", "unusable");
+        } else if (!(error instanceof ScopedOAuthDelegationError) && !this.closed) {
+          reportScopedOAuthBoundary("ipc-local-rejected", "unusable");
+        }
+      }
       throw this.retireScopedExternalAuth(error);
     }
   }
@@ -580,9 +641,11 @@ export class CodexAppServerClient {
         method !== "account/read" &&
         method !== "account/rateLimits/read")
     ) {
+      reportScopedOAuthBoundary("ipc-policy-account", "unusable");
       throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     if (value.modelProvider != null && value.modelProvider !== "openai") {
+      reportScopedOAuthBoundary("ipc-policy-provider", "unusable");
       throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     const config = isJsonObject(value.config) ? value.config : {};
@@ -602,15 +665,18 @@ export class CodexAppServerClient {
         (config.features.respect_system_proxy === true ||
           config.features.responses_websockets === true))
     ) {
+      reportScopedOAuthBoundary("ipc-policy-config", "unusable");
       throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     if (
       ["thread/start", "thread/resume", "thread/fork"].includes(method) &&
       (!this.scopedNativeRoute || config.openai_base_url !== this.scopedNativeRoute)
     ) {
+      reportScopedOAuthBoundary("ipc-policy-thread-route", "unusable");
       throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
     if (method.startsWith("turn/") && !this.scopedNativeRoute) {
+      reportScopedOAuthBoundary("ipc-policy-turn-route", "unusable");
       throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
     }
   }
@@ -919,6 +985,7 @@ export class CodexAppServerClient {
       return;
     }
     if (this.scopedNativeAcquisition && (decoded.failures.length || decoded.projectionError)) {
+      reportScopedOAuthBoundary("ipc-decode", "unusable");
       this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
       return;
     }
@@ -947,6 +1014,14 @@ export class CodexAppServerClient {
           isJsonObject(params.turn) &&
           params.turn.error != null))
     ) {
+      reportScopedOAuthBoundary(
+        notification.method === "error"
+          ? "ipc-native-error"
+          : notification.method === "account/updated"
+            ? "ipc-account-mode"
+            : "ipc-turn-error",
+        "unusable",
+      );
       this.retireScopedExternalAuth(new ScopedOAuthDelegationError("unusable", "ipc-effect"));
       return;
     }

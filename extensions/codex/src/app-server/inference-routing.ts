@@ -401,8 +401,10 @@ async function prepareCodexInferenceRoute(params: {
                   ) => {
                     client.assertScopedNativeAuthority();
                     if (!owner.scopedNative!.matchesNativeAuthorization(authorization, accountId)) {
+                      reportScopedOAuthBoundary("inference-relay-authorization", "unusable");
                       client.denyScopedNativeInference();
                     }
+                    reportScopedOAuthBoundary("inference-relay-authorization", "passed");
                   },
                   deny: () => client.denyScopedNativeInference(),
                 },

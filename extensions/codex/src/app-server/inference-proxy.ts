@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { Writable, type Duplex } from "node:stream";
+import { reportScopedOAuthBoundary } from "openclaw/plugin-sdk/agent-runtime";
 import {
   createDeferred,
   createPermitPool,
@@ -221,6 +222,7 @@ export async function createCodexInferenceProxy(params: {
       (incoming.pathname !== "/responses" || incoming.search)
     ) {
       if (params.scopedNative) {
+        reportScopedOAuthBoundary("inference-relay-path", "unusable");
         params.scopedNative.deny();
       }
       throw new Error(FAILURE);
@@ -262,6 +264,9 @@ export async function createCodexInferenceProxy(params: {
     void runInDetachedAsyncContext(async () => {
       try {
         const { target, path } = resolveTarget(req);
+        if (params.scopedNative) {
+          reportScopedOAuthBoundary("inference-relay-arrival", "passed");
+        }
         if (req.method !== "POST") {
           throw new Error(FAILURE);
         }
@@ -281,6 +286,9 @@ export async function createCodexInferenceProxy(params: {
           return;
         }
         upload = await prepareHttp(req, path, signal, releasePermit, Boolean(params.oauth));
+        if (params.scopedNative) {
+          reportScopedOAuthBoundary("inference-relay-prepared", "passed");
+        }
         const preparedUpload = upload;
         let body = upload.body;
         for (let attempt = 0; attempt < (params.oauth ? 2 : 1); attempt++) {
@@ -338,6 +346,16 @@ export async function createCodexInferenceProxy(params: {
             auditContext: "codex-parent-local-inference",
           });
           assertAuthorized();
+          if (params.scopedNative) {
+            reportScopedOAuthBoundary(
+              guarded.response.status === 401
+                ? "inference-relay-401"
+                : guarded.response.status === 403
+                  ? "inference-relay-403"
+                  : "inference-relay-upstream",
+              guarded.response.ok ? "passed" : "unusable",
+            );
+          }
           if (params.scopedNative && guarded.response.status === 401) {
             // Allow the pinned native unauthorized callback to reach the host once.
             // Never send another upstream request with this rejected generation.
@@ -380,8 +398,14 @@ export async function createCodexInferenceProxy(params: {
         }
       } catch (error) {
         // Errors can contain headers, bodies, or the private URL: never log/reflect them.
+        const denied = authorizationFailure(error);
+        if (params.scopedNative) {
+          reportScopedOAuthBoundary(
+            denied ? "inference-relay-owner" : "inference-relay-failure",
+            "unusable",
+          );
+        }
         if (!res.headersSent && !res.destroyed) {
-          const denied = authorizationFailure(error);
           if (denied) {
             res.writeHead(403, { "content-type": "application/json" }).end(denied);
           } else {
@@ -466,7 +490,10 @@ export async function createCodexInferenceProxy(params: {
       try {
         const { target, path } = resolveTarget(req);
         if (params.oauth || params.scopedNative) {
-          params.scopedNative?.deny();
+          if (params.scopedNative) {
+            reportScopedOAuthBoundary("inference-relay-websocket", "unusable");
+            params.scopedNative.deny();
+          }
           throw new Error(FAILURE);
         }
         if (path !== "/responses" && path !== "/guardian" && path !== "/guardian-classifier") {

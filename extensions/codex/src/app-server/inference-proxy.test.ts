@@ -389,7 +389,7 @@ describe("private inference HTTP relay", () => {
       expect(JSON.parse(await new Response(args.init.body).text()).instructions).toBe(
         "synthetic instructions",
       );
-      return { response: new Response("data: completed\\n\\n"), release: async () => {} };
+      return { response: new Response("data: completed\n\n"), release: async () => {} };
     });
     const headers = { authorization: "Bearer " + bearer, "chatgpt-account-id": account };
     try {

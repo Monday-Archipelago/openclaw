@@ -8,6 +8,7 @@ import {
 import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import { threadStartResult, turnStartResult } from "./codex-app-server.test-fixtures.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
+import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import {
   assertCodexInferenceRouteConfig,
   bindCodexInferenceThread,
@@ -35,11 +36,16 @@ import {
 import { buildThreadStartParams } from "./thread-requests.js";
 import { buildTurnStartParams } from "./turn-params.js";
 
-const delegated = vi.hoisted(() => ({ get: vi.fn(), capture: vi.fn() }));
+const delegated = vi.hoisted(() => ({
+  get: vi.fn(),
+  capture: vi.fn(),
+  diagnostic: vi.fn(),
+}));
 vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
   getScopedOAuthCandidate: delegated.get,
   captureScopedNativeCodexAccessForProfile: delegated.capture,
+  reportScopedOAuthBoundary: delegated.diagnostic,
 }));
 
 const profileId = "openai:synthetic-native";
@@ -368,6 +374,8 @@ describe("native scoped auth integration boundaries", () => {
             }),
           ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
           expect(h.writes).toHaveLength(beforeThread);
+          expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-policy-config", "unusable");
+          expect(delegated.diagnostic).not.toHaveBeenCalledWith("ipc-thread-start-write", "passed");
         } else {
           const starting = h.client.request("thread/start", threadParams, { assertCurrent: assertRoute });
           const thread = await waitForHarnessRequest(h, "thread/start", beforeThread);
@@ -385,6 +393,16 @@ describe("native scoped auth integration boundaries", () => {
             modelProvider: started.modelProvider,
             parentLocalEgress: true,
           });
+          const registration = await inference.route.context.register({
+            threadId: started.thread.id,
+            text: "synthetic parent-local context",
+            signal: new AbortController().signal,
+            assertCurrent: access.assertCurrent,
+          });
+          turnParams.responsesapiClientMetadata = {
+            ...turnParams.responsesapiClientMetadata,
+            [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
+          };
           const turning = h.client.request("turn/start", turnParams, { assertCurrent: assertRoute });
           const turn = await waitForHarnessRequest(h, "turn/start");
           if (outcome === "rpc-denied") {
@@ -398,6 +416,8 @@ describe("native scoped auth integration boundaries", () => {
             });
             await failure;
             expect(h.client.getCloseError()?.message).not.toContain("synthetic private RPC failure");
+            expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-rpc-rejected", "unusable");
+            expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-turn-start", "unusable");
           } else {
             h.send({ id: turn.id, result: turnStartResult("synthetic-turn") });
             expect(assertCodexTurnStartResponse(await turning).turn.id).toBe("synthetic-turn");
@@ -416,6 +436,7 @@ describe("native scoped auth integration boundaries", () => {
               ),
             );
             expect(h.client.getCloseError()).toBeUndefined();
+            expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-turn-start", "passed");
             // Synthetic completion does not prove live inference, but it does
             // prove that the production builders and client guard admit it.
             h.send({
@@ -427,7 +448,14 @@ describe("native scoped auth integration boundaries", () => {
               expect(h.client.getCloseError()).toMatchObject({ reason: "force-refresh" }),
             );
           }
+          expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-thread-start-write", "passed");
+          expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-thread-start", "passed");
+          expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-turn-start-write", "passed");
+          registration.release();
         }
+        expect(delegated.diagnostic.mock.calls.every((args) => args.length === 2)).toBe(true);
+        expect(JSON.stringify(delegated.diagnostic.mock.calls)).not.toContain(bearer);
+        expect(JSON.stringify(delegated.diagnostic.mock.calls)).not.toContain("synthetic private RPC failure");
         expect(access.readAccessAtWrite).toHaveBeenCalledOnce();
         expect(methods().filter((method) => method === "account/login/start")).toHaveLength(1);
         expect(methods().filter((method) => method === "thread/start")).toHaveLength(

@@ -74,7 +74,9 @@ import {
 } from "./transport.js";
 
 /** Map only known protocol methods to fixed diagnostics; never forward a wire method string. */
-function scopedNativeEffectBoundary(method: string) {
+function scopedNativeEffectBoundary(
+  method: string,
+): Parameters<typeof reportScopedOAuthBoundary>[0] {
   switch (method) {
     case "initialize":
       return "ipc-initialize";
@@ -633,9 +635,11 @@ export class CodexAppServerClient {
 
   private assertScopedNativeRequestRoute(method: string, params: unknown): void {
     const value = isJsonObject(params) ? params : {};
+    if (method === "config/value/write" || method === "config/batchWrite") {
+      reportScopedOAuthBoundary("ipc-policy-config-write", "unusable");
+      throw new ScopedOAuthDelegationError("unusable", "ipc-effect");
+    }
     if (
-      method === "config/value/write" ||
-      method === "config/batchWrite" ||
       (method === "account/read" && value.refreshToken === true) ||
       (method.startsWith("account/") &&
         method !== "account/read" &&
@@ -807,7 +811,16 @@ export class CodexAppServerClient {
         this.writeMessage(
           buildParamsAtWrite ? { ...message, params: buildParamsAtWrite() } : message,
           (error) => attempt.failLocal(error),
-          () => attempt.markWritten(),
+          () => {
+            attempt.markWritten();
+            if (this.scopedNativeAcquisition) {
+              if (method === "thread/start") {
+                reportScopedOAuthBoundary("ipc-thread-start-write", "passed");
+              } else if (method === "turn/start") {
+                reportScopedOAuthBoundary("ipc-turn-start-write", "passed");
+              }
+            }
+          },
           initialize?.writeResult,
         );
       },

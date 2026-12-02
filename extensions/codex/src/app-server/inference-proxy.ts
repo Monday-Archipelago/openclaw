@@ -223,8 +223,8 @@ export async function createCodexInferenceProxy(params: {
     const target = new URL(upstream);
     const incoming = new URL(suffix, "http://localhost");
     if (
-      (params.oauth || params.scopedNative) &&
-      (incoming.pathname !== "/responses" || incoming.search)
+      (params.oauth && (incoming.pathname !== "/responses" || incoming.search)) ||
+      (params.scopedNative && suffix !== "/responses")
     ) {
       if (params.scopedNative) {
         reportScopedOAuthBoundary("inference-relay-path", "unusable");

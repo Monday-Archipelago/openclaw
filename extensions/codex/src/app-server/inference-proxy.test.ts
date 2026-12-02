@@ -657,8 +657,8 @@ describe("private inference WebSocket relay", () => {
     },
   );
 
-  it("does not permit unadmitted HTTP or another negotiation after native HTTP 401", async () => {
-    const { proxy, headers, deny, assertCurrent } = await scopedNativeTransportFixture();
+  it("does not grant a parent generation by negotiating HTTP", async () => {
+    const { proxy, headers } = await scopedNativeTransportFixture();
     expect((await nativeUpgrade(proxy, headers)).status).toBe(426);
     const unadmittedBody = {
       model: "gpt-5.6-sol",
@@ -674,6 +674,12 @@ describe("private inference WebSocket relay", () => {
     // Transport selection is not a grant to sample without a parent generation.
     expect((await post(proxy.baseUrl + "/responses", unadmittedBody, headers)).status).toBe(502);
     expect(transport.fetch).not.toHaveBeenCalled();
+    expect(transport.dials).toEqual([]);
+  });
+
+  it("blocks a second write or negotiation after native HTTP 401", async () => {
+    const { proxy, headers, deny, assertCurrent } = await scopedNativeTransportFixture();
+    expect((await nativeUpgrade(proxy, headers)).status).toBe(426);
     const registration = await proxy.context.register({
       threadId: "root",
       text: "synthetic context",
@@ -681,7 +687,8 @@ describe("private inference WebSocket relay", () => {
       assertCurrent,
     });
     const body = {
-      ...unadmittedBody,
+      model: "gpt-5.6-sol",
+      input: [{ role: "user", content: "synthetic prompt" }],
       client_metadata: {
         thread_id: "root",
         "x-codex-turn-metadata": JSON.stringify({

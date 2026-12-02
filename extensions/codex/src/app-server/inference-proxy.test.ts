@@ -397,8 +397,12 @@ describe("private inference HTTP relay", () => {
       expect(writes).toBe(1);
       expect(deny).not.toHaveBeenCalled();
       expect(
-        (await post(proxy.baseUrl + "/responses", body, { ...headers, "chatgpt-account-id": "other" }))
-          .status,
+        (
+          await post(proxy.baseUrl + "/responses", body, {
+            ...headers,
+            "chatgpt-account-id": "other",
+          })
+        ).status,
       ).toBe(502);
       expect(deny).toHaveBeenCalledOnce();
       expect(writes).toBe(1);

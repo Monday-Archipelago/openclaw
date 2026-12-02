@@ -377,7 +377,9 @@ describe("native scoped auth integration boundaries", () => {
           expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-policy-config", "unusable");
           expect(delegated.diagnostic).not.toHaveBeenCalledWith("ipc-thread-start-write", "passed");
         } else {
-          const starting = h.client.request("thread/start", threadParams, { assertCurrent: assertRoute });
+          const starting = h.client.request("thread/start", threadParams, {
+            assertCurrent: assertRoute,
+          });
           const thread = await waitForHarnessRequest(h, "thread/start", beforeThread);
           h.send({
             id: thread.id,
@@ -403,7 +405,9 @@ describe("native scoped auth integration boundaries", () => {
             ...turnParams.responsesapiClientMetadata,
             [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
           };
-          const turning = h.client.request("turn/start", turnParams, { assertCurrent: assertRoute });
+          const turning = h.client.request("turn/start", turnParams, {
+            assertCurrent: assertRoute,
+          });
           const turn = await waitForHarnessRequest(h, "turn/start");
           if (outcome === "rpc-denied") {
             const failure = expect(turning).rejects.toMatchObject({
@@ -415,7 +419,9 @@ describe("native scoped auth integration boundaries", () => {
               error: { code: -32602, message: "synthetic private RPC failure" },
             });
             await failure;
-            expect(h.client.getCloseError()?.message).not.toContain("synthetic private RPC failure");
+            expect(h.client.getCloseError()?.message).not.toContain(
+              "synthetic private RPC failure",
+            );
             expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-rpc-rejected", "unusable");
             expect(delegated.diagnostic).toHaveBeenCalledWith("ipc-turn-start", "unusable");
           } else {
@@ -455,7 +461,9 @@ describe("native scoped auth integration boundaries", () => {
         }
         expect(delegated.diagnostic.mock.calls.every((args) => args.length === 2)).toBe(true);
         expect(JSON.stringify(delegated.diagnostic.mock.calls)).not.toContain(bearer);
-        expect(JSON.stringify(delegated.diagnostic.mock.calls)).not.toContain("synthetic private RPC failure");
+        expect(JSON.stringify(delegated.diagnostic.mock.calls)).not.toContain(
+          "synthetic private RPC failure",
+        );
         expect(access.readAccessAtWrite).toHaveBeenCalledOnce();
         expect(methods().filter((method) => method === "account/login/start")).toHaveLength(1);
         expect(methods().filter((method) => method === "thread/start")).toHaveLength(
@@ -465,7 +473,9 @@ describe("native scoped auth integration boundaries", () => {
           outcome === "route-denied" ? 0 : 1,
         );
         const closedWrites = h.writes.length;
-        await expect(h.client.request("account/read", { refreshToken: false })).rejects.toMatchObject({
+        await expect(
+          h.client.request("account/read", { refreshToken: false }),
+        ).rejects.toMatchObject({
           code: "SCOPED_OAUTH_DELEGATION",
         });
         expect(h.writes).toHaveLength(closedWrites);

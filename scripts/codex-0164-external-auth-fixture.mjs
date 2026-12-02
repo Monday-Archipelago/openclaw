@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 // Adapted from Monday-claw's source handoff, PR #4 comment 7262400883.
-// Original experiment: comment 7262043124. This adapted version is not yet run.
+// Original experiment: comment 7262043124. The first --http-negotiation
+// run failed before inference (PR #4 review 6152417429).
 // Optional --http-negotiation exercises the pinned client's explicit 426
 // handling before an authenticated HTTP inference. Still synthetic/loopback-only.
 // Explicit Linux-only experiment; do not run against a live Gateway or user home.
@@ -103,6 +104,9 @@ async function main() {
   }
   await assertLoopbackOnly();
   const negotiateHttp = process.argv.slice(2).includes("--http-negotiation");
+  // rust-v0.164.0 models-manager/models.json includes Sol, not the old mini
+  // slug used in the original refresh-only experiment.
+  const model = negotiateHttp ? "gpt-5.6-sol" : "gpt-5.1-codex-mini";
   const require = createRequire(new URL("../extensions/codex/package.json", import.meta.url));
   const codex = require.resolve("@openai/codex/bin/codex.js");
   const manifest = JSON.parse(await readFile(join(dirname(codex), "..", "package.json"), "utf8"));
@@ -153,6 +157,15 @@ async function main() {
   let exactNegotiatedAuthorization = false;
   let exactInferenceAuthorization = false;
   let negotiationViolation = false;
+  let upgradeAttempts = 0;
+  let otherHttpRequests = 0;
+  let proxyConnectAttempts = 0;
+  let startupRouteMatched = false;
+  let accountReadMatched = false;
+  let threadStarted = false;
+  let turnStarted = false;
+  let negotiationRpcFailed = false;
+  let negotiationPhase = "startup";
   const exactAuthorization = (req) =>
     req.headers.authorization === "Bearer " + accessToken &&
     req.headers["chatgpt-account-id"] === accountId;
@@ -165,6 +178,7 @@ async function main() {
       // Other native control-plane calls do not count as inference and must
       // not trigger a misleading unauthorized-refresh proof.
       if (req.url !== inferencePath) {
+        otherHttpRequests++;
         res.writeHead(404).end();
         return;
       }
@@ -185,7 +199,16 @@ async function main() {
     res.end(JSON.stringify({ error: { message: "synthetic unauthorized" } }));
   });
   if (negotiateHttp) {
+    // No proxy tunnels: this listener is a sink for attempted ancillary
+    // native services, not a forward proxy. Count only fixed categories.
+    server.on("connect", (_req, socket) => {
+      proxyConnectAttempts++;
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () =>
+        socket.destroy(),
+      );
+    });
     server.on("upgrade", (req, socket, head) => {
+      upgradeAttempts++;
       // Deliberately no native upstream WS socket, even in this isolated fixture.
       if (
         req.url !== inferencePath ||
@@ -308,9 +331,20 @@ async function main() {
         "-c",
         "chatgpt_base_url=" + JSON.stringify(baseUrl),
         "-c",
-        'model="gpt-5.1-codex-mini"',
-        "-c",
-        "features.responses_websockets=false",
+        "model=" + JSON.stringify(model),
+        ...(negotiateHttp
+          ? [
+              "-c",
+              'model_provider="openai"',
+              "-c",
+              // ConfigToml::openai_base_url is the built-in provider
+              // override; configure it before the runtime/model manager
+              // is constructed, not via a per-thread session override.
+              "openai_base_url=" + JSON.stringify(baseUrl + inferencePrefix),
+              "-c",
+              'cli_auth_credentials_store="ephemeral"',
+            ]
+          : ["-c", "features.responses_websockets=false"]),
         "-c",
         "features.skills=false",
         "-c",
@@ -431,28 +465,60 @@ async function main() {
     }
 
     try {
+      if (negotiateHttp) {
+        negotiationPhase = "config-read";
+        const config = await request("config/read", { cwd: root, includeLayers: false });
+        startupRouteMatched =
+          config?.config?.openai_base_url === baseUrl + inferencePrefix &&
+          config?.config?.model_provider === "openai" &&
+          config?.config?.model === model;
+        if (!startupRouteMatched) {
+          throw new Error("fixture startup route mismatch");
+        }
+        negotiationPhase = "account-read";
+        const account = await request("account/read", { refreshToken: false });
+        accountReadMatched = account?.account?.type === "chatgpt";
+        if (!accountReadMatched) {
+          throw new Error("fixture external auth not installed");
+        }
+      }
+      negotiationPhase = "thread-start";
       const started = await request("thread/start", {
         cwd: root,
-        model: "gpt-5.1-codex-mini",
+        model,
+        ...(negotiateHttp ? { modelProvider: "openai" } : {}),
         approvalPolicy: "never",
         sandbox: "read-only",
         ephemeral: true,
-        ...(negotiateHttp ? { config: { openai_base_url: baseUrl + inferencePrefix } } : {}),
       });
-      if (!retiredOnRefresh && typeof started?.thread?.id === "string") {
+      threadStarted = typeof started?.thread?.id === "string";
+      if (!retiredOnRefresh && threadStarted) {
+        negotiationPhase = "turn-start";
         await request("turn/start", {
           threadId: started.thread.id,
           input: [{ type: "text", text: "Return one synthetic word." }],
         });
+        turnStarted = true;
+        negotiationPhase = "await-refresh";
       }
     } catch (error) {
       if (!retiredOnRefresh) {
-        throw error;
+        if (!negotiateHttp) {
+          throw error;
+        }
+        // Preserve cleanup and fixed-label evidence on an early RPC
+        // failure. Never print the RPC error, config or private URL.
+        negotiationRpcFailed = true;
       }
     }
 
     const deadline = Date.now() + 20_000;
-    while (!retiredOnRefresh && closeResult === undefined && Date.now() < deadline) {
+    while (
+      !negotiationRpcFailed &&
+      !retiredOnRefresh &&
+      closeResult === undefined &&
+      Date.now() < deadline
+    ) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     if (retiredOnRefresh) {
@@ -484,6 +550,15 @@ async function main() {
       localStubRequestCount,
       ...(negotiateHttp
         ? {
+            negotiationPhase,
+            negotiationRpcFailed,
+            startupRouteMatched,
+            accountReadMatched,
+            threadStarted,
+            turnStarted,
+            upgradeAttempts,
+            otherHttpRequests,
+            proxyConnectAttempts,
             negotiatedUpgrades,
             httpInferenceCount,
             exactNegotiatedAuthorization,
@@ -512,7 +587,12 @@ async function main() {
       result.terminalDenialObserved &&
       result.localStubRequestCount > 0 &&
       (!negotiateHttp ||
-        (negotiatedUpgrades === 1 &&
+        (startupRouteMatched &&
+          accountReadMatched &&
+          threadStarted &&
+          !negotiationRpcFailed &&
+          upgradeAttempts === 1 &&
+          negotiatedUpgrades === 1 &&
           httpInferenceCount === 1 &&
           exactNegotiatedAuthorization &&
           exactInferenceAuthorization &&

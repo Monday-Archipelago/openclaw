@@ -6,12 +6,34 @@ import {
   resolveCodexAppServerPreparedAuthHandoff,
 } from "./auth-bridge.js";
 import { getCodexScopedNativeSnapshot } from "./auth-types.js";
+import { threadStartResult, turnStartResult } from "./codex-app-server.test-fixtures.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
+import {
+  assertCodexInferenceRouteConfig,
+  bindCodexInferenceThread,
+  ownCodexInferenceClient,
+  prepareCodexInferenceThreadConfig,
+} from "./inference-routing.js";
+import {
+  assertCodexThreadStartResponse,
+  assertCodexTurnStartResponse,
+} from "./protocol-validators.js";
 import * as nativeStart from "./scoped-native-start.js";
 import { assertScopedNativeStartRequest } from "./scoped-native-start.js";
 import { resolveCodexAppServerClientStartContext } from "./shared-client-start-context.js";
 import { getLeasedSharedCodexAppServerClient } from "./shared-client.js";
-import { createClientHarness, waitForHarnessRequest } from "./test-support.js";
+import {
+  createClientHarness,
+  stubCodexInferenceTransportEnv,
+  waitForHarnessRequest,
+} from "./test-support.js";
+import {
+  createAppServerOptions,
+  createParams,
+  resetThreadLifecycleTestFixtures,
+} from "./thread-lifecycle.test-fixtures.js";
+import { buildThreadStartParams } from "./thread-requests.js";
+import { buildTurnStartParams } from "./turn-params.js";
 
 const delegated = vi.hoisted(() => ({ get: vi.fn(), capture: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
@@ -250,6 +272,183 @@ describe("native scoped auth integration boundaries", () => {
       h.client.close();
     }
   });
+
+  it.each(["completed", "route-denied", "rpc-denied"] as const)(
+    "runs the real post-login thread and turn request builders through scoped IPC (%s)",
+    async (outcome) => {
+      stubCodexInferenceTransportEnv();
+      const { access } = capability();
+      const preparedAuth = await prepare();
+      const h = createClientHarness();
+      const methods = () =>
+        h.writes.map((line) => (JSON.parse(line) as { method?: string }).method);
+      try {
+        h.client.bindScopedNativeAcquisition(access);
+        ownCodexInferenceClient(h.client, { clearEnv: true }, undefined, access);
+        await initialize(h);
+        const applied = applyCodexAppServerAuthProfile({
+          client: h.client,
+          preparedAuth,
+          authRequirement: "subscription",
+          startOptions: start,
+        });
+        const login = await waitForHarnessRequest(h, "account/login/start");
+        h.send({ id: login.id, result: { type: "chatgptAuthTokens" } });
+        const account = await waitForHarnessRequest(h, "account/read");
+        expect(account.params).toEqual({ refreshToken: false });
+        h.send({
+          id: account.id,
+          result: { account: { type: "chatgpt", email: null, planType: "pro" } },
+        });
+        await applied;
+        const cwd = "/synthetic-workspace";
+        const params = createParams("/synthetic-session.jsonl", cwd);
+        params.provider = "openai";
+        params.modelId = "gpt-5.6-sol";
+        params.model = {
+          ...params.model,
+          provider: "openai",
+          id: params.modelId,
+          api: "openai-chatgpt-responses",
+          baseUrl: "https://chatgpt.com/backend-api/codex",
+        };
+        params.agentDir = cwd;
+        params.authProfileId = profileId;
+        params.authProfileStore = store;
+        params.oneShotCliRun = true;
+        const appServer = { ...createAppServerOptions(), start };
+        const nextIndex = h.writes.length;
+        const preparing = prepareCodexInferenceThreadConfig({
+          client: h.client,
+          clientId: "synthetic-native-client",
+          binding: undefined,
+          cwd,
+          effectiveConfig: {
+            config: { model_provider: "openai", features: { responses_websockets: false } },
+            origins: {},
+            layers: [],
+          },
+          assertCurrent: access.assertCurrent,
+        });
+        const routeAccount = await waitForHarnessRequest(h, "account/read", nextIndex);
+        expect(routeAccount.params).toEqual({ refreshToken: false });
+        h.send({
+          id: routeAccount.id,
+          result: { account: { type: "chatgpt", email: null, planType: "pro" } },
+        });
+        const inference = await preparing;
+        if (!inference) {
+          throw new Error("Missing scoped native inference route");
+        }
+        const threadParams = await buildThreadStartParams(params, {
+          appServer,
+          cwd,
+          config: inference.config,
+          dynamicTools: [],
+          nativeCodeModeEnabled: false,
+          nativeProviderWebSearchSupport: "unsupported",
+          hostSystemAgentActive: false,
+        });
+        expect(threadParams.config?.openai_base_url).toBe(inference.route.baseUrl);
+        expect(threadParams.model).toBe(params.modelId);
+        const assertRoute = () =>
+          assertCodexInferenceRouteConfig(
+            h.client,
+            inference.route,
+            threadParams.config,
+            threadParams.modelProvider ?? undefined,
+          );
+        assertRoute();
+        const beforeThread = h.writes.length;
+        if (outcome === "route-denied") {
+          await expect(
+            h.client.request("thread/start", {
+              ...threadParams,
+              config: { ...threadParams.config, openai_base_url: "https://example.invalid" },
+            }),
+          ).rejects.toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
+          expect(h.writes).toHaveLength(beforeThread);
+        } else {
+          const starting = h.client.request("thread/start", threadParams, { assertCurrent: assertRoute });
+          const thread = await waitForHarnessRequest(h, "thread/start", beforeThread);
+          h.send({
+            id: thread.id,
+            result: { ...threadStartResult("synthetic-thread", cwd), model: params.modelId },
+          });
+          const started = assertCodexThreadStartResponse(await starting);
+          bindCodexInferenceThread(h.client, started.thread.id, inference.route);
+          const turnParams = await buildTurnStartParams(params, {
+            threadId: started.thread.id,
+            cwd,
+            appServer,
+            model: started.model,
+            modelProvider: started.modelProvider,
+            parentLocalEgress: true,
+          });
+          const turning = h.client.request("turn/start", turnParams, { assertCurrent: assertRoute });
+          const turn = await waitForHarnessRequest(h, "turn/start");
+          if (outcome === "rpc-denied") {
+            const failure = expect(turning).rejects.toMatchObject({
+              code: "SCOPED_OAUTH_DELEGATION",
+              reason: "unusable",
+            });
+            h.send({
+              id: turn.id,
+              error: { code: -32602, message: "synthetic private RPC failure" },
+            });
+            await failure;
+            expect(h.client.getCloseError()?.message).not.toContain("synthetic private RPC failure");
+          } else {
+            h.send({ id: turn.id, result: turnStartResult("synthetic-turn") });
+            expect(assertCodexTurnStartResponse(await turning).turn.id).toBe("synthetic-turn");
+            const completed = vi.fn();
+            h.client.addNotificationHandler(completed);
+            h.send({
+              method: "turn/completed",
+              params: {
+                threadId: started.thread.id,
+                ...turnStartResult("synthetic-turn", "completed"),
+              },
+            });
+            await vi.waitFor(() =>
+              expect(completed).toHaveBeenCalledWith(
+                expect.objectContaining({ method: "turn/completed" }),
+              ),
+            );
+            expect(h.client.getCloseError()).toBeUndefined();
+            // Synthetic completion does not prove live inference, but it does
+            // prove that the production builders and client guard admit it.
+            h.send({
+              id: "refresh",
+              method: "account/chatgptAuthTokens/refresh",
+              params: { reason: "unauthorized", previousAccountId: accountId },
+            });
+            await vi.waitFor(() =>
+              expect(h.client.getCloseError()).toMatchObject({ reason: "force-refresh" }),
+            );
+          }
+        }
+        expect(access.readAccessAtWrite).toHaveBeenCalledOnce();
+        expect(methods().filter((method) => method === "account/login/start")).toHaveLength(1);
+        expect(methods().filter((method) => method === "thread/start")).toHaveLength(
+          outcome === "route-denied" ? 0 : 1,
+        );
+        expect(methods().filter((method) => method === "turn/start")).toHaveLength(
+          outcome === "route-denied" ? 0 : 1,
+        );
+        const closedWrites = h.writes.length;
+        await expect(h.client.request("account/read", { refreshToken: false })).rejects.toMatchObject({
+          code: "SCOPED_OAUTH_DELEGATION",
+        });
+        expect(h.writes).toHaveLength(closedWrites);
+        expect(store.profiles).toEqual({});
+      } finally {
+        await h.client.closeAndWait();
+        resetThreadLifecycleTestFixtures();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("does not materialize a revoked capability at delayed physical login", async () => {
     const { access, revoke } = capability();

@@ -331,6 +331,84 @@ describe("private inference HTTP relay", () => {
     expect(writes).toBe(0);
   });
 
+  it("admits a scoped native subscription generation without refresh or public Responses", async () => {
+    const bearer = "synthetic-native-bearer";
+    const account = "synthetic-native-account";
+    let retired = false;
+    const deny = vi.fn((): never => {
+      retired = true;
+      throw new Error("synthetic scoped denial");
+    });
+    const assertCurrent = () => {
+      if (retired) {
+        throw new Error("synthetic retired scope");
+      }
+    };
+    const proxy = await createCodexInferenceProxy({
+      upstream: new URL("https://chatgpt.com/backend-api/codex"),
+      assertCurrent,
+      scopedNative: {
+        assertAuthorization: (authorization, accountId) => {
+          assertCurrent();
+          if (authorization !== "Bearer " + bearer || accountId !== account) {
+            deny();
+          }
+        },
+        deny,
+      },
+      // The IPC lifecycle separately exercises real model selection. This
+      // fixture isolates the actual relay with a synthetic execution owner.
+      bindModelExecution: () => ({ assertCurrent, release: () => {} }),
+    });
+    proxies.push(proxy);
+    const registration = await proxy.context.register({
+      threadId: "root",
+      text: "synthetic instructions",
+      signal: new AbortController().signal,
+      assertCurrent,
+    });
+    const body = {
+      model: "gpt-5.6-sol",
+      input: [{ role: "user", content: "synthetic prompt" }],
+      client_metadata: {
+        thread_id: "root",
+        "x-codex-turn-metadata": JSON.stringify({
+          thread_id: "root",
+          request_kind: "turn",
+          [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
+        }),
+      },
+    };
+    let writes = 0;
+    transport.fetch.mockImplementation(async (args) => {
+      args.beforeRequest();
+      writes++;
+      expect(args.url).toBe("https://chatgpt.com/backend-api/codex/responses");
+      expect(args.init.headers.authorization).toBe("Bearer " + bearer);
+      expect(args.init.headers["chatgpt-account-id"]).toBe(account);
+      expect(JSON.parse(await new Response(args.init.body).text()).instructions).toBe(
+        "synthetic instructions",
+      );
+      return { response: new Response("data: completed\\n\\n"), release: async () => {} };
+    });
+    const headers = { authorization: "Bearer " + bearer, "chatgpt-account-id": account };
+    try {
+      expect((await post(proxy.baseUrl + "/responses", body, headers)).status).toBe(200);
+      expect(writes).toBe(1);
+      expect(deny).not.toHaveBeenCalled();
+      expect(
+        (await post(proxy.baseUrl + "/responses", body, { ...headers, "chatgpt-account-id": "other" }))
+          .status,
+      ).toBe(502);
+      expect(deny).toHaveBeenCalledOnce();
+      expect(writes).toBe(1);
+      expect((await post(proxy.baseUrl + "/responses", body, headers)).status).toBe(502);
+      expect(writes).toBe(1);
+    } finally {
+      registration.release();
+    }
+  });
+
   it("rejects unadmitted native prewarm for OAuth", async () => {
     const resolve = vi.fn();
     const { proxy } = await fixture(true, undefined, { resolve });

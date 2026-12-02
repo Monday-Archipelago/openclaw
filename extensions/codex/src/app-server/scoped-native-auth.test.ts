@@ -290,7 +290,7 @@ describe("native scoped auth integration boundaries", () => {
         h.writes.map((line) => (JSON.parse(line) as { method?: string }).method);
       try {
         h.client.bindScopedNativeAcquisition(access);
-        ownCodexInferenceClient(h.client, { clearEnv: true }, undefined, access);
+        ownCodexInferenceClient(h.client, { clearEnv: [] }, undefined, access);
         await initialize(h);
         const applied = applyCodexAppServerAuthProfile({
           client: h.client,

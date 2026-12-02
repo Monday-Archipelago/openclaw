@@ -189,7 +189,8 @@ async function main() {
           res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
         if (
           req.method === "GET" &&
-          (pathname === "/backend-api/wham/accounts/check" || pathname === "/api/codex/accounts/check")
+          (pathname === "/backend-api/wham/accounts/check" ||
+            pathname === "/api/codex/accounts/check")
         ) {
           workspaceDiscoveryRequests++;
           if (!exactAuthorization(req)) {

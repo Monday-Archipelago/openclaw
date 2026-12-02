@@ -491,6 +491,235 @@ describe("private inference HTTP relay", () => {
 });
 
 describe("private inference WebSocket relay", () => {
+  async function scopedNativeTransportFixture() {
+    const bearer = "synthetic-native-transport-bearer";
+    const accountId = "synthetic-native-transport-account";
+    let retired = false;
+    const deny = vi.fn((): never => {
+      retired = true;
+      throw new Error("synthetic scoped denial");
+    });
+    const assertCurrent = () => {
+      if (retired) {
+        throw new Error("synthetic retired scope");
+      }
+    };
+    const assertAuthorization = vi.fn(
+      (authorization: string | undefined, account: string | undefined) => {
+        assertCurrent();
+        if (authorization !== "Bearer " + bearer || account !== accountId) {
+          deny();
+        }
+      },
+    );
+    const proxy = await createCodexInferenceProxy({
+      upstream: new URL("https://chatgpt.com/backend-api/codex"),
+      assertCurrent,
+      scopedNative: { assertAuthorization, deny },
+      bindModelExecution: () => ({ assertCurrent, release: () => {} }),
+    });
+    proxies.push(proxy);
+    const headers = {
+      authorization: "Bearer " + bearer,
+      "chatgpt-account-id": accountId,
+    };
+    return {
+      proxy,
+      headers,
+      deny,
+      assertCurrent,
+      assertAuthorization,
+      revoke: () => {
+        retired = true;
+      },
+    };
+  }
+
+  async function nativeUpgrade(
+    proxy: CodexInferenceProxy,
+    headers: Record<string, string>,
+    path = "/responses",
+  ) {
+    const socket = new WebSocket(proxy.baseUrl.replace("http:", "ws:") + path, { headers });
+    socket.on("error", () => {});
+    try {
+      return await new Promise<{ status: number | undefined; text: string }>((resolve, reject) => {
+        socket.once("unexpected-response", (_request, response) => {
+          const chunks: Buffer[] = [];
+          response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+          response.once("error", reject);
+          response.once("end", () =>
+            resolve({ status: response.statusCode, text: Buffer.concat(chunks).toString() }),
+          );
+        });
+        socket.once("open", () => reject(new Error("scoped WebSocket unexpectedly opened")));
+        socket.once("error", () => resolve({ status: undefined, text: "" }));
+        socket.once("close", () => resolve({ status: undefined, text: "" }));
+      });
+    } finally {
+      socket.terminate();
+    }
+  }
+
+  it("selects HTTP on the real scoped upgrade before admitting a parent generation", async () => {
+    const { proxy, headers, deny, assertCurrent, assertAuthorization } =
+      await scopedNativeTransportFixture();
+    // Codex 0.164.0 can preconnect immediately after thread/start, before the
+    // parent turn and its generation exist. The local 426 sends no upstream
+    // bytes. Only a separately admitted HTTP request may perform inference.
+    expect(await nativeUpgrade(proxy, headers)).toEqual({
+      status: 426,
+      text: "Scoped native inference uses HTTP.",
+    });
+    expect(assertAuthorization).toHaveBeenCalledExactlyOnceWith(
+      headers.authorization,
+      headers["chatgpt-account-id"],
+    );
+    expect(deny).not.toHaveBeenCalled();
+    expect(transport.dials).toEqual([]);
+    expect(transport.proxyAgent).not.toHaveBeenCalled();
+    expect(transport.resolve).not.toHaveBeenCalled();
+    expect(transport.fetch).not.toHaveBeenCalled();
+
+    const registration = await proxy.context.register({
+      threadId: "root",
+      text: "synthetic negotiated context",
+      signal: new AbortController().signal,
+      assertCurrent,
+    });
+    const body = {
+      model: "gpt-5.6-sol",
+      input: [{ role: "user", content: "synthetic prompt" }],
+      client_metadata: {
+        thread_id: "root",
+        "x-codex-turn-metadata": JSON.stringify({
+          thread_id: "root",
+          request_kind: "turn",
+          [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
+        }),
+      },
+    };
+    let writes = 0;
+    transport.fetch.mockImplementation(async (args) => {
+      args.beforeRequest();
+      writes++;
+      expect(args.url).toBe("https://chatgpt.com/backend-api/codex/responses");
+      expect(args.init.headers.authorization).toBe(headers.authorization);
+      expect(args.init.headers["chatgpt-account-id"]).toBe(headers["chatgpt-account-id"]);
+      expect(JSON.parse(await new Response(args.init.body).text()).instructions).toBe(
+        "synthetic negotiated context",
+      );
+      return { response: new Response("data: completed\n\n"), release: async () => {} };
+    });
+    try {
+      expect((await post(proxy.baseUrl + "/responses", body, headers)).status).toBe(200);
+      expect(writes).toBe(1);
+      expect(transport.fetch).toHaveBeenCalledOnce();
+      expect(transport.dials).toEqual([]);
+      // No second upgrade or transport switch after an admitted HTTP effect.
+      expect((await nativeUpgrade(proxy, headers)).status).not.toBe(426);
+      expect(deny).toHaveBeenCalledOnce();
+      expect((await post(proxy.baseUrl + "/responses", body, headers)).status).toBe(502);
+      expect(writes).toBe(1);
+      expect(transport.dials).toEqual([]);
+    } finally {
+      registration.release();
+    }
+  });
+
+  it.each(["wrong-account", "missing-auth", "wrong-path", "query", "stale", "repeat"] as const)(
+    "does not select a transport for an invalid scoped native upgrade (%s)",
+    async (kind) => {
+      const { proxy, headers, deny, revoke } = await scopedNativeTransportFixture();
+      const requestHeaders: Record<string, string> = { ...headers };
+      let path = "/responses";
+      if (kind === "wrong-account") {
+        requestHeaders["chatgpt-account-id"] = "other";
+      } else if (kind === "missing-auth") {
+        delete requestHeaders.authorization;
+      } else if (kind === "wrong-path") {
+        path = "/guardian";
+      } else if (kind === "query") {
+        path = "/responses?other=1";
+      } else if (kind === "stale") {
+        revoke();
+      } else if (kind === "repeat") {
+        expect((await nativeUpgrade(proxy, headers)).status).toBe(426);
+      }
+      expect((await nativeUpgrade(proxy, requestHeaders, path)).status).not.toBe(426);
+      if (kind !== "stale") {
+        expect(deny).toHaveBeenCalledOnce();
+      }
+      expect(transport.fetch).not.toHaveBeenCalled();
+      expect(transport.dials).toEqual([]);
+      expect(transport.resolve).not.toHaveBeenCalled();
+      expect(transport.proxyAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not permit unadmitted HTTP or another negotiation after native HTTP 401", async () => {
+    const { proxy, headers, deny, assertCurrent } = await scopedNativeTransportFixture();
+    expect((await nativeUpgrade(proxy, headers)).status).toBe(426);
+    const unadmittedBody = {
+      model: "gpt-5.6-sol",
+      client_metadata: {
+        thread_id: "root",
+        "x-codex-turn-metadata": JSON.stringify({
+          thread_id: "root",
+          request_kind: "turn",
+          [CODEX_INFERENCE_GENERATION_KEY]: "unadmitted",
+        }),
+      },
+    };
+    // Transport selection is not a grant to sample without a parent generation.
+    expect((await post(proxy.baseUrl + "/responses", unadmittedBody, headers)).status).toBe(502);
+    expect(transport.fetch).not.toHaveBeenCalled();
+    const registration = await proxy.context.register({
+      threadId: "root",
+      text: "synthetic context",
+      signal: new AbortController().signal,
+      assertCurrent,
+    });
+    const body = {
+      ...unadmittedBody,
+      client_metadata: {
+        thread_id: "root",
+        "x-codex-turn-metadata": JSON.stringify({
+          thread_id: "root",
+          request_kind: "turn",
+          [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
+        }),
+      },
+    };
+    let writes = 0;
+    transport.fetch.mockImplementation(async (args) => {
+      args.beforeRequest();
+      writes++;
+      return {
+        response: new Response("synthetic private unauthorized details", { status: 401 }),
+        release: async () => {},
+      };
+    });
+    try {
+      const result = await post(proxy.baseUrl + "/responses", body, headers);
+      expect(result.status).toBe(401);
+      expect(await result.text()).toBe(
+        JSON.stringify({ error: { message: "Scoped native authorization denied" } }),
+      );
+      expect(writes).toBe(1);
+      expect(deny).not.toHaveBeenCalled();
+      // The existing callback may retire the client first. Even without it,
+      // the 401 latch prohibits a second write or WebSocket negotiation.
+      expect((await nativeUpgrade(proxy, headers)).status).not.toBe(426);
+      expect(deny).toHaveBeenCalledOnce();
+      expect((await post(proxy.baseUrl + "/responses", body, headers)).status).toBe(502);
+      expect(writes).toBe(1);
+      expect(transport.dials).toEqual([]);
+    } finally {
+      registration.release();
+    }
+  });
+
   it("rejects WebSocket OAuth without resolving a bearer or dialing upstream", async () => {
     const resolve = vi.fn();
     const { proxy } = await fixture(true, undefined, { resolve });

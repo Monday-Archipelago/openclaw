@@ -6,6 +6,7 @@ export function createCodexAppServerMessageWriter(options: {
   getTransport: () => CodexAppServerTransport;
   isClosed: () => boolean;
   onNativeExecution: () => void;
+  sanitizeError?: (error: Error) => Error;
 }) {
   return (
     message: RpcRequest | RpcResponse,
@@ -37,8 +38,9 @@ export function createCodexAppServerMessageWriter(options: {
     child.stdin.write(`${frame}\n`, (error?: Error | null) => {
       onWriteResult?.(error);
       if (error) {
-        embeddedAgentLog.warn("codex app-server write failed", { error, id, method });
-        onError?.(error);
+        const safeError = options.sanitizeError?.(error) ?? error;
+        embeddedAgentLog.warn("codex app-server write failed", { error: safeError, id, method });
+        onError?.(safeError);
       }
     });
   };

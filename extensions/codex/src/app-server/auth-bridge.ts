@@ -9,6 +9,14 @@ import {
   resolveDefaultAgentDir,
 } from "openclaw/plugin-sdk/agent-harness-registration";
 import {
+  captureScopedNativeCodexAccessForProfile,
+  getScopedOAuthCandidate,
+  reportScopedOAuthBoundary,
+  reportScopedOAuthRuntimeDiagnostic,
+  resolveScopedOAuthAccessForProfile,
+  ScopedOAuthDelegationError,
+} from "openclaw/plugin-sdk/agent-runtime";
+import {
   ensureAuthProfileStoreAsync,
   findPersistedAuthProfileCredentialAsync,
   refreshOAuthCredentialForRuntime,
@@ -48,6 +56,7 @@ import {
   withClearedEnvironmentVariables,
   withManagedCodexAuthStore,
 } from "./auth-start-options.js";
+import { getCodexScopedNativeSnapshot } from "./auth-types.js";
 import type {
   CodexAppServerAuthRequirement,
   CodexAppServerAuthHandoff,
@@ -199,10 +208,50 @@ async function resolveCodexAppServerAuthProfile(params: CodexAppServerAuthProfil
   return { agentDir, store, profileId, credential };
 }
 
+function resolveScopedCodexProjection(profileId: string | undefined) {
+  reportScopedOAuthRuntimeDiagnostic("codex", { selectedProfile: profileId });
+  const candidate = getScopedOAuthCandidate(profileId);
+  if (!profileId || !candidate || candidate.route === "native-codex") {
+    return undefined;
+  }
+  const projection = resolveScopedOAuthAccessForProfile(profileId);
+  if (
+    !projection ||
+    projection.provider !== "openai" ||
+    projection.authFlow !== "chatgpt-token-sharing"
+  ) {
+    throw new ScopedOAuthDelegationError("unusable", "handoff");
+  }
+  return projection;
+}
+
 /** Resolves prepared profile login material once so cache identity and RPC login cannot drift. */
 export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
   params: CodexAppServerAuthProfileLookup,
 ): Promise<CodexAppServerPreparedAuthProfileSnapshot | undefined> {
+  if (
+    params.authProfileId &&
+    getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex"
+  ) {
+    const nativeAccess = captureScopedNativeCodexAccessForProfile(params.authProfileId);
+    return Object.freeze({
+      inferenceAuth: "scoped-native" as const,
+      scopedOAuthDelegation: true as const,
+      secretFreeCacheKey: nativeAccess.authFingerprint,
+      chatgptAccountId: nativeAccess.routing.accountId,
+      nativeAccess,
+    });
+  }
+  const delegated = resolveScopedCodexProjection(params.authProfileId);
+  if (delegated) {
+    return {
+      inferenceAuth: "host-oauth",
+      scopedOAuthDelegation: true,
+      loginParams: { type: "apiKey", apiKey: `openclaw-local-${randomUUID()}` },
+      secretFreeCacheKey: delegated.authFingerprint,
+      ...(delegated.accountId ? { chatgptAccountId: delegated.accountId } : {}),
+    };
+  }
   const profile = await resolveCodexAppServerAuthProfile(params);
   if (!profile) {
     return undefined;
@@ -280,8 +329,31 @@ export async function resolveCodexAppServerPreparedAuthHandoff(params: {
   const selectedCredential = params.authProfileId
     ? params.authProfileStore.profiles[params.authProfileId]
     : undefined;
-  if (isCodexResponsesOAuthCredential(selectedCredential)) {
+  if (
+    params.authProfileId &&
+    getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex"
+  ) {
+    if (usesNativeHome || params.requirePreparedAuth || params.authRequirement !== "subscription") {
+      throw new ScopedOAuthDelegationError("unusable", "handoff");
+    }
+    const snapshot = await resolveCodexAppServerPreparedAuthProfileSnapshot(params);
+    if (snapshot?.inferenceAuth !== "scoped-native") {
+      throw new ScopedOAuthDelegationError("unusable", "handoff");
+    }
+    const store = structuredClone(params.authProfileStore);
+    delete store.profiles[params.authProfileId];
+    return {
+      authProfileId: params.authProfileId,
+      nativeAuthProfile: true,
+      preparedAuth: { kind: "profile" as const, profileId: params.authProfileId, store, snapshot },
+    };
+  }
+  const delegated = resolveScopedCodexProjection(params.authProfileId);
+  if (delegated || isCodexResponsesOAuthCredential(selectedCredential)) {
     if (usesNativeHome || params.requirePreparedAuth || params.authRequirement !== "api-key") {
+      if (delegated) {
+        throw new ScopedOAuthDelegationError("unusable", "handoff");
+      }
       throw new Error(
         "ChatGPT subscription sharing requires the managed local Codex API route and an isolated home.",
       );
@@ -369,6 +441,16 @@ export async function resolveCodexAppServerPreparedAuthHandoff(params: {
 export async function resolveCodexAppServerAuthAccountCacheKey(
   params: CodexAppServerAuthProfileLookup,
 ): Promise<string | undefined> {
+  if (
+    params.authProfileId &&
+    getScopedOAuthCandidate(params.authProfileId)?.route === "native-codex"
+  ) {
+    return captureScopedNativeCodexAccessForProfile(params.authProfileId).authFingerprint;
+  }
+  const delegated = resolveScopedCodexProjection(params.authProfileId);
+  if (delegated) {
+    return delegated.authFingerprint;
+  }
   const profile = await resolveCodexAppServerAuthProfile(params);
   if (!profile) {
     return undefined;
@@ -645,6 +727,50 @@ export async function applyCodexAppServerAuthProfile(params: {
     write();
   };
   params.assertCurrent?.();
+  const native = getCodexScopedNativeSnapshot(params.preparedAuth);
+  if (native) {
+    // The dedicated acquisition owner must establish the physical route and
+    // reserve retirement before this function can materialize the login.
+    if (
+      !params.client.isScopedNativeAcquisition(native.nativeAccess) ||
+      params.client.getServerVersion() !== "0.164.0" ||
+      params.authRequirement !== "subscription" ||
+      params.startOptions?.transport !== "stdio" ||
+      params.startOptions.homeScope !== "agent"
+    ) {
+      throw new ScopedOAuthDelegationError("unusable", "external-login");
+    }
+    const assertCurrent = () => {
+      params.assertCurrent?.();
+      native.nativeAccess.assertCurrent();
+      if (native.chatgptAccountId !== native.nativeAccess.routing.accountId) {
+        throw new ScopedOAuthDelegationError("key-domain-mismatch");
+      }
+    };
+    await params.client.requestScopedExternalAuth(
+      () => ({
+        type: "chatgptAuthTokens",
+        accessToken: native.nativeAccess.readAccessAtWrite(),
+        chatgptAccountId: native.chatgptAccountId,
+        chatgptPlanType: native.nativeAccess.routing.chatgptPlanType ?? null,
+      }),
+      { assertCurrent, withCurrent },
+    );
+    assertCurrent();
+    await assertNativeCodexAccountMatchesRoute(
+      params.client,
+      "subscription",
+      assertCurrent,
+      withCurrent,
+    );
+    assertCurrent();
+    reportScopedOAuthBoundary("external-login", "passed");
+    // Scoped auth never enters the ordinary refresh handoff/cache.
+    return undefined;
+  }
+  if (getScopedOAuthCandidate(params.authProfileId ?? undefined)?.route === "native-codex") {
+    throw new ScopedOAuthDelegationError("unusable", "handoff");
+  }
   if (!params.preparedAuth && params.authProfileId === null) {
     await assertNativeCodexAccountMatchesRoute(
       params.client,
@@ -758,6 +884,10 @@ export async function refreshCodexAppServerAuthTokens(
     previousAccountId?: string | null;
   },
 ): Promise<CodexChatgptAuthTokensRefreshResponse> {
+  if (params.authProfileId && getScopedOAuthCandidate(params.authProfileId)) {
+    resolveScopedOAuthAccessForProfile(params.authProfileId, true);
+    throw new ScopedOAuthDelegationError("force-refresh");
+  }
   const previousAccountId = params.previousAccountId?.trim();
   const handoffAccountId = params.authHandoff?.chatgptAccountId.trim();
   if (previousAccountId && handoffAccountId && previousAccountId !== handoffAccountId) {
@@ -811,6 +941,11 @@ async function resolveCodexAppServerAuthProfileLoginParamsInternal(
   const profileId = resolveCodexAppServerAuthProfileId({ ...params, store });
   if (!profileId) {
     return undefined;
+  }
+  if (getScopedOAuthCandidate(profileId)) {
+    resolveScopedOAuthAccessForProfile(profileId, params.forceOAuthRefresh);
+    // Delegated bearer is never a native login credential.
+    throw new ScopedOAuthDelegationError("unusable", "handoff");
   }
   const credential = store.profiles[profileId];
   if (!credential) {

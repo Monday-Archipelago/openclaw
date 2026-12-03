@@ -1,5 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
+import {
+  reportScopedOAuthBoundary,
+  ScopedOAuthDelegationError,
+} from "openclaw/plugin-sdk/agent-runtime";
 import { defineCodexBuildState } from "../build-state.js";
+import type { CodexScopedNativeSnapshot } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
 import {
@@ -42,6 +47,7 @@ type Owner = {
   >;
   authRoute?: "apiKey" | "chatgpt";
   oauth?: CodexResponsesOAuth;
+  scopedNative?: CodexScopedNativeSnapshot["nativeAccess"];
 };
 // Shared clients survive duplicate module loads; their inference ownership must too.
 const owners = defineCodexBuildState(
@@ -56,13 +62,23 @@ export function ownCodexInferenceClient(
   client: CodexAppServerClient,
   startOptions: Pick<CodexAppServerStartOptions, "env" | "clearEnv"> = {},
   oauth?: CodexResponsesOAuth,
+  scopedNative?: CodexScopedNativeSnapshot["nativeAccess"],
 ): void {
+  if (scopedNative) {
+    if (oauth || !client.isScopedNativeAcquisition(scopedNative) || owners.has(client)) {
+      throw new ScopedOAuthDelegationError("unusable", "inference-route");
+    }
+    client.assertScopedNativeAuthority();
+  }
   if (owners.has(client)) {
     return;
   }
   // The native transport owns custom trust roots and per-process proxy choices.
   // Leave those profiles native until the relay can preserve the same transport.
   if (!supportsInferenceEnvironment(resolveCodexAppServerSpawnEnv(startOptions))) {
+    if (scopedNative) {
+      client.denyScopedNativeInference();
+    }
     if (oauth) {
       throw new Error(
         "ChatGPT subscription sharing requires the managed public Responses inference route with a compatible proxy and trust configuration.",
@@ -77,6 +93,7 @@ export function ownCodexInferenceClient(
     threads: new Map(),
     handles: new Map(),
     oauth,
+    scopedNative,
   };
   owners.set(client, owner);
   const close = () => {
@@ -138,6 +155,9 @@ async function prepareCodexInferenceRoute(params: {
     return undefined;
   }
   const assertClient = () => {
+    if (owner.scopedNative) {
+      client.assertScopedNativeAuthority();
+    }
     if (owner.closed || owners.get(client) !== owner) {
       throw new Error("Codex inference route ownership changed; reconnect before retrying");
     }
@@ -161,6 +181,9 @@ async function prepareCodexInferenceRoute(params: {
     (isJsonObject(params.config?.features) ? params.config.features[name] : undefined) ??
     (isJsonObject(snapshot.config.features) ? snapshot.config.features[name] : undefined);
   const unsupported = () => {
+    if (owner.scopedNative) {
+      client.denyScopedNativeInference();
+    }
     if (owner.oauth) {
       throw new Error(
         "ChatGPT subscription sharing requires the managed public Responses inference route.",
@@ -173,6 +196,25 @@ async function prepareCodexInferenceRoute(params: {
     params.config?.model_provider ??
     snapshot.config.model_provider ??
     "openai";
+  if (
+    owner.scopedNative &&
+    (selectedProvider !== "openai" ||
+      (snapshot.config.model_provider != null && snapshot.config.model_provider !== "openai") ||
+      [params.config, snapshot.config].some(
+        (config) =>
+          (config?.model_providers != null &&
+            (!isJsonObject(config.model_providers) ||
+              Object.keys(config.model_providers).length > 0)) ||
+          (config?.chatgpt_base_url != null &&
+            (typeof config.chatgpt_base_url !== "string" ||
+              config.chatgpt_base_url.replace(/\/+$/u, "") !==
+                "https://chatgpt.com/backend-api")) ||
+          config?.openai_base_url != null ||
+          Object.keys(config ?? {}).some((key) => key.startsWith("model_providers.")),
+      ))
+  ) {
+    return unsupported();
+  }
   if (
     owner.oauth &&
     ((snapshot.config.model_provider != null && snapshot.config.model_provider !== "openai") ||
@@ -209,7 +251,7 @@ async function prepareCodexInferenceRoute(params: {
   // Native system-proxy routing owns its transport, including loopback bypass.
   // Leave that profile intact instead of proxying its private inference IPC.
   const systemProxy = feature("respect_system_proxy");
-  if (systemProxy === true) {
+  if (systemProxy === true || (owner.scopedNative && feature("responses_websockets") === true)) {
     return unsupported();
   }
   // Pinned native merges built-ins first: model_providers.openai never replaces OpenAI.
@@ -273,6 +315,9 @@ async function prepareCodexInferenceRoute(params: {
       );
   assertCurrent();
   const type = account?.account?.type;
+  if (owner.scopedNative && type !== "chatgpt") {
+    return unsupported();
+  }
   if (owner.oauth && type !== "apiKey") {
     return unsupported();
   }
@@ -347,6 +392,24 @@ async function prepareCodexInferenceRoute(params: {
           configurationIdentity: key,
           assertCurrent: assertClient,
           oauth: owner.oauth,
+          ...(owner.scopedNative
+            ? {
+                scopedNative: {
+                  assertAuthorization: (
+                    authorization: string | undefined,
+                    accountId: string | undefined,
+                  ) => {
+                    client.assertScopedNativeAuthority();
+                    if (!owner.scopedNative!.matchesNativeAuthorization(authorization, accountId)) {
+                      reportScopedOAuthBoundary("inference-relay-authorization", "unusable");
+                      client.denyScopedNativeInference();
+                    }
+                    reportScopedOAuthBoundary("inference-relay-authorization", "passed");
+                  },
+                  deny: () => client.denyScopedNativeInference(),
+                },
+              }
+            : {}),
           preserveAzureUrlFeatures,
           preserveCodexBackendRoutes,
           bindModelExecution: createCodexInferenceModelBinding({
@@ -379,6 +442,10 @@ async function prepareCodexInferenceRoute(params: {
     params.client.protectPrivateTransportSecret(
       new URL(route.baseUrl).pathname.split("/")[1] ?? "",
     );
+    if (owner.scopedNative) {
+      client.bindScopedNativeInferenceRoute(route.baseUrl);
+      reportScopedOAuthBoundary("inference-route", "passed");
+    }
     owner.handles.set(route, { provider, kind, modelPolicyEnforced });
     return route;
   };
@@ -420,6 +487,9 @@ export async function prepareCodexInferenceThreadConfig(params: {
       ? owner.threads.get(binding.threadId)
       : undefined;
   if (preserved) {
+    if (owner.scopedNative) {
+      params.client.denyScopedNativeInference();
+    }
     if (owner.oauth) {
       throw new Error("ChatGPT subscription sharing cannot attach to a native Codex thread.");
     }
@@ -471,7 +541,7 @@ export async function prepareCodexInferenceThreadConfig(params: {
       },
     };
   }
-  if (!params.operatorBacked) {
+  if (owner.scopedNative || !params.operatorBacked) {
     return { route, config: withProviderBaseUrl(params.config, provider, route.baseUrl) };
   }
   const providers = new Map(retained?.providers ?? [[provider, route]]);
@@ -512,10 +582,16 @@ export function assertCodexInferenceRouteConfig(
   modelProvider?: string,
   providers?: CodexInferenceProviderRoutes,
 ): void {
+  const owner = owners.get(client);
+  if (owner?.scopedNative) {
+    client.assertScopedNativeAuthority();
+    if (!route) {
+      client.denyScopedNativeInference();
+    }
+  }
   if (!route) {
     return;
   }
-  const owner = owners.get(client);
   const definition = owner?.handles.get(route);
   const provider = definition?.provider;
   const selectedProvider = modelProvider ?? config?.model_provider ?? provider;

@@ -97,6 +97,33 @@ export function resolveOpenAICodexAuthIdentity(params: {
 }
 
 /**
+ * Native workspace evidence from the access token itself, not a profile/name/email
+ * fallback. Only the canonical shared owner can authorize using this metadata.
+ * Decoding a JWT is not signature verification or grant validation.
+ */
+export function resolveOpenAICodexNativeWorkspace(params: {
+  access: string;
+  accountId?: string;
+}): { accountId: string; chatgptPlanType?: string } | undefined {
+  const parts = params.access.split(".");
+  if (
+    parts.length !== 3 ||
+    parts.some((part) => !/^[A-Za-z0-9_-]+$/u.test(part)) ||
+    !params.accountId ||
+    params.accountId !== params.accountId.trim()
+  ) {
+    return undefined;
+  }
+  const auth = readRecord(decodeOpenAICodexJwtPayload(params.access)?.[OPENAI_CODEX_AUTH_CLAIM]);
+  const claim = auth.chatgpt_account_id;
+  if (typeof claim !== "string" || claim !== params.accountId) {
+    return undefined;
+  }
+  const chatgptPlanType = normalizeOptionalString(auth.chatgpt_plan_type);
+  return { accountId: claim, ...(chatgptPlanType ? { chatgptPlanType } : {}) };
+}
+
+/**
  * Resolves the OAuth access-token expiry timestamp in milliseconds.
  */
 export function resolveOpenAICodexAccessTokenExpiry(access: string): number | undefined {

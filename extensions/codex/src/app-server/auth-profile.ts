@@ -4,6 +4,10 @@ import {
   resolveDefaultAgentDir,
 } from "openclaw/plugin-sdk/agent-harness-registration";
 import {
+  captureScopedNativeCodexAccessForProfile,
+  getScopedOAuthCandidate,
+} from "openclaw/plugin-sdk/agent-runtime";
+import {
   ensureAuthProfileStore,
   ensureAuthProfileStoreAsync,
   resolveAuthProfileOrder,
@@ -56,6 +60,10 @@ export async function isCodexAppServerNativeAuthProfile(
   const authProfileId = lookup.authProfileId?.trim();
   if (!authProfileId) {
     return false;
+  }
+  if (getScopedOAuthCandidate(authProfileId)?.route === "native-codex") {
+    captureScopedNativeCodexAccessForProfile(authProfileId).assertCurrent();
+    return true;
   }
   try {
     const store =

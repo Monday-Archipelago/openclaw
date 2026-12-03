@@ -13,6 +13,15 @@ vi.mock("./models.js", async (importOriginal) => ({
 }));
 vi.mock("./native-auth.js", () => ({ probeCodexNativeAuth: vi.fn() }));
 
+const scoped = vi.hoisted(() => ({
+  get: vi.fn(),
+  selectedProfile: undefined as string | undefined,
+}));
+vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
+  getScopedOAuthCandidate: scoped.get,
+}));
+
 const profiles = vi.hoisted((): { store: AuthProfileStore } => ({
   store: { version: 1, profiles: {} },
 }));
@@ -23,7 +32,8 @@ vi.mock("./auth-profile.js", async () => {
   return createCodexAuthProfileSelection({
     ensureAuthProfileStore: () => profiles.store,
     ensureAuthProfileStoreAsync: async () => profiles.store,
-    resolveAuthProfileOrder,
+    resolveAuthProfileOrder: (params) =>
+      scoped.selectedProfile ? [scoped.selectedProfile] : resolveAuthProfileOrder(params),
   });
 });
 
@@ -78,6 +88,8 @@ describe("Codex app-server model catalog", () => {
 
   beforeEach(() => {
     profiles.store = { version: 1, profiles: {} };
+    scoped.get.mockReset();
+    scoped.selectedProfile = undefined;
     vi.mocked(probeCodexNativeAuth).mockReset().mockResolvedValue({
       apiKey: "native-presence",
       source: "native login",
@@ -216,6 +228,32 @@ describe("Codex app-server model catalog", () => {
       expect(probeCodexNativeAuth).not.toHaveBeenCalled();
     },
   );
+
+  it("defers scoped native catalog discovery without acquiring a second process", async () => {
+    // First publish ordinary readiness, then enter the temporary scoped view
+    // where the canonical OAuth row is deliberately absent.
+    const profileId = "openai:scoped-native";
+    const params = { ...catalogParams, config: {} };
+    const readParams = { ...params, provider: "openai", modelId: "synthetic-opaque" };
+    listModelsMock.mockResolvedValue(opaqueCatalog());
+    await owner.load(params, undefined);
+    expect(owner.read(readParams, undefined)).toEqual({
+      accountType: "apiKey",
+      authMode: "api_key",
+    });
+
+    scoped.get.mockImplementation((id) =>
+      id === profileId ? { profileId, provider: "openai", route: "native-codex" } : undefined,
+    );
+    // The host ordering has already selected this marker, as in strict exec.
+    scoped.selectedProfile = profileId;
+    expect(await owner.load(params, undefined)).toEqual({ entries: [] });
+    expect(owner.read(readParams, undefined)).toBeUndefined();
+    expect(withCodexAppServerJsonClient).toHaveBeenCalledOnce();
+    expect(listModelsMock).toHaveBeenCalledOnce();
+    expect(probeCodexNativeAuth).not.toHaveBeenCalled();
+    expect(profiles.store.profiles).toEqual({});
+  });
 
   it("uses the SIWC provider catalog after switching from a native API-key profile", async () => {
     const authOrder = ["openai:work", "openai:sharing"];

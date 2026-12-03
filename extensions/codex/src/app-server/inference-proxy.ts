@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { Writable, type Duplex } from "node:stream";
+import { reportScopedOAuthBoundary } from "openclaw/plugin-sdk/agent-runtime";
 import {
   createDeferred,
   createPermitPool,
@@ -65,6 +66,11 @@ export async function createCodexInferenceProxy(params: {
   configurationIdentity?: string;
   assertCurrent: () => void;
   oauth?: CodexResponsesOAuth;
+  /** Native subscription bearer is supplied by Codex, never resolved by this relay. */
+  scopedNative?: {
+    assertAuthorization: (authorization: string | undefined, accountId: string | undefined) => void;
+    deny: () => never;
+  };
   preserveAzureUrlFeatures?: boolean;
   preserveCodexBackendRoutes?: boolean;
   bindModelExecution?: (
@@ -78,6 +84,18 @@ export async function createCodexInferenceProxy(params: {
   if (params.oauth && upstream.href.replace(/\/$/, "") !== "https://api.openai.com/v1") {
     throw new Error("ChatGPT subscription sharing requires the public Responses endpoint");
   }
+  if (
+    params.scopedNative &&
+    (params.oauth || upstream.href.replace(/\/$/u, "") !== "https://chatgpt.com/backend-api/codex")
+  ) {
+    params.scopedNative.deny();
+  }
+  let nativeAuthRejected = false;
+  // Scoped native Codex 0.164.0 has built-in WebSocket support regardless of
+  // the removed responses_websockets feature. Its local 426 negotiation can
+  // select HTTP before any upstream connection or model effect is admitted.
+  let scopedNativeHttpSelected = false;
+  let scopedNativeHttpStarted = false;
   const lifetime = new AbortController();
   const assertCurrent = () => {
     lifetime.signal.throwIfAborted();
@@ -204,8 +222,18 @@ export async function createCodexInferenceProxy(params: {
     }
     const target = new URL(upstream);
     const incoming = new URL(suffix, "http://localhost");
-    if (params.oauth && (incoming.pathname !== "/responses" || incoming.search)) {
+    if (
+      (params.oauth && (incoming.pathname !== "/responses" || incoming.search)) ||
+      (params.scopedNative && suffix !== "/responses")
+    ) {
+      if (params.scopedNative) {
+        reportScopedOAuthBoundary("inference-relay-path", "unusable");
+        params.scopedNative.deny();
+      }
       throw new Error(FAILURE);
+    }
+    if (nativeAuthRejected) {
+      params.scopedNative?.deny();
     }
     target.pathname = upstreamPath + incoming.pathname;
     for (const [key, value] of incoming.searchParams) {
@@ -220,7 +248,7 @@ export async function createCodexInferenceProxy(params: {
     context,
     assertCurrent,
     bindModelExecution: params.bindModelExecution,
-    requireAdmission: Boolean(params.oauth),
+    requireAdmission: Boolean(params.oauth || params.scopedNative),
   });
   const server = createServer((req, res) => {
     const socket = req.socket;
@@ -241,8 +269,14 @@ export async function createCodexInferenceProxy(params: {
     void runInDetachedAsyncContext(async () => {
       try {
         const { target, path } = resolveTarget(req);
+        if (params.scopedNative) {
+          reportScopedOAuthBoundary("inference-relay-arrival", "passed");
+        }
         if (req.method !== "POST") {
           throw new Error(FAILURE);
+        }
+        if (params.scopedNative) {
+          scopedNativeHttpStarted = true;
         }
         resident = reserveResident(socket, signal, deadlineAtMs);
         const admitted = resident && (await resident.ready);
@@ -260,6 +294,9 @@ export async function createCodexInferenceProxy(params: {
           return;
         }
         upload = await prepareHttp(req, path, signal, releasePermit, Boolean(params.oauth));
+        if (params.scopedNative) {
+          reportScopedOAuthBoundary("inference-relay-prepared", "passed");
+        }
         const preparedUpload = upload;
         let body = upload.body;
         for (let attempt = 0; attempt < (params.oauth ? 2 : 1); attempt++) {
@@ -271,6 +308,15 @@ export async function createCodexInferenceProxy(params: {
           const assertAuthorized = () => {
             preparedUpload.assertCurrent();
             auth?.assertCurrent();
+            if (params.scopedNative) {
+              if (nativeAuthRejected) {
+                params.scopedNative.deny();
+              }
+              params.scopedNative.assertAuthorization(
+                headers.authorization,
+                headers["chatgpt-account-id"],
+              );
+            }
           };
           if (auth) {
             for (const key of [
@@ -282,6 +328,9 @@ export async function createCodexInferenceProxy(params: {
               delete headers[key];
             }
             headers.authorization = `Bearer ${auth.token}`;
+            if (auth.accountId) {
+              headers["chatgpt-account-id"] = auth.accountId;
+            }
             // Required by the OSS preview; remove when OpenAI retires this header.
             headers["x-openai-chatpass-test"] = "codex-direct";
           }
@@ -305,6 +354,34 @@ export async function createCodexInferenceProxy(params: {
             auditContext: "codex-parent-local-inference",
           });
           assertAuthorized();
+          if (params.scopedNative) {
+            reportScopedOAuthBoundary(
+              guarded.response.status === 401
+                ? "inference-relay-401"
+                : guarded.response.status === 403
+                  ? "inference-relay-403"
+                  : "inference-relay-upstream",
+              guarded.response.ok ? "passed" : "unusable",
+            );
+          }
+          if (params.scopedNative && guarded.response.status === 401) {
+            // Allow the pinned native unauthorized callback to reach the host once.
+            // Never send another upstream request with this rejected generation.
+            nativeAuthRejected = true;
+            upload.commit?.();
+            res
+              .writeHead(401, { "content-type": "application/json" })
+              .end(JSON.stringify({ error: { message: "Scoped native authorization denied" } }));
+            return;
+          }
+          if (params.scopedNative && guarded.response.status === 403) {
+            params.scopedNative.deny();
+          }
+          if (guarded.response.status === 401 && params.oauth?.nonRefreshable) {
+            // A delegate may not refresh or replay an auth-rejected request.
+            await params.oauth.resolve(true);
+            throw new Error(FAILURE);
+          }
           if (!upload.retry || guarded.response.status !== 401 || attempt === 1) {
             upload.commit?.();
             break;
@@ -329,8 +406,14 @@ export async function createCodexInferenceProxy(params: {
         }
       } catch (error) {
         // Errors can contain headers, bodies, or the private URL: never log/reflect them.
+        const denied = authorizationFailure(error);
+        if (params.scopedNative) {
+          reportScopedOAuthBoundary(
+            denied ? "inference-relay-owner" : "inference-relay-failure",
+            "unusable",
+          );
+        }
         if (!res.headersSent && !res.destroyed) {
-          const denied = authorizationFailure(error);
           if (denied) {
             res.writeHead(403, { "content-type": "application/json" }).end(denied);
           } else {
@@ -414,6 +497,37 @@ export async function createCodexInferenceProxy(params: {
       const failHandshake = () => finish(performance.now() >= deadlineAtMonotonicMs ? 504 : 502);
       try {
         const { target, path } = resolveTarget(req);
+        if (params.scopedNative) {
+          // The pinned native client treats HTTP 426 during both preconnect
+          // and stream setup as an explicit HTTP transport selection. No WS
+          // upstream socket or response.create is ever opened here. In
+          // particular this is not recovery from an upstream auth error.
+          // Only the exact private subscription route can negotiate once,
+          // before any HTTP attempt. Later upgrade/replay attempts retire it.
+          if (
+            scopedNativeHttpSelected ||
+            scopedNativeHttpStarted ||
+            req.method !== "GET" ||
+            req.headers.upgrade?.toLowerCase() !== "websocket" ||
+            head.length !== 0
+          ) {
+            reportScopedOAuthBoundary("inference-relay-websocket", "unusable");
+            params.scopedNative.deny();
+          }
+          const headers = relayHeaders(req.headers);
+          assertCurrent();
+          params.scopedNative.assertAuthorization(
+            headers.authorization,
+            headers["chatgpt-account-id"],
+          );
+          scopedNativeHttpSelected = true;
+          rejectWebSocketUpgrade(socket, {
+            status: 426,
+            body: { contentType: "text/plain", text: "Scoped native inference uses HTTP." },
+          });
+          reportScopedOAuthBoundary("inference-relay-http-selected", "passed");
+          return;
+        }
         if (params.oauth) {
           throw new Error(FAILURE);
         }

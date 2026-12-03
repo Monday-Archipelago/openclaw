@@ -1,13 +1,39 @@
-import type { AuthProfileStore } from "openclaw/plugin-sdk/agent-runtime";
+import type {
+  AuthProfileStore,
+  captureScopedNativeCodexAccessForProfile,
+} from "openclaw/plugin-sdk/agent-runtime";
 import type { CodexLoginAccountParams } from "./protocol.js";
 
-export type CodexAppServerPreparedAuthProfileSnapshot = {
-  inferenceAuth?: "host-oauth";
-  loginParams: CodexLoginAccountParams;
+type CodexPreparedProfileSnapshotBase = {
+  /** A runtime-only delegated proof must not be resolved as a persisted OAuth grant. */
+  scopedOAuthDelegation?: true;
   secretFreeCacheKey: string;
   /** Genuine ChatGPT principal id; email/profile fallbacks are not authorization identity. */
   chatgptAccountId?: string;
 };
+
+export type CodexScopedNativeSnapshot = CodexPreparedProfileSnapshotBase & {
+  inferenceAuth: "scoped-native";
+  scopedOAuthDelegation: true;
+  nativeAccess: ReturnType<typeof captureScopedNativeCodexAccessForProfile>;
+  loginParams?: never;
+  chatgptAccountId: string;
+};
+
+export type CodexAppServerPreparedAuthProfileSnapshot =
+  | (CodexPreparedProfileSnapshotBase & {
+      inferenceAuth?: "host-oauth";
+      loginParams: CodexLoginAccountParams;
+    })
+  | CodexScopedNativeSnapshot;
+
+export function getCodexScopedNativeSnapshot(
+  prepared: CodexAppServerPreparedAuth | undefined,
+): CodexScopedNativeSnapshot | undefined {
+  return prepared?.kind === "profile" && prepared.snapshot?.inferenceAuth === "scoped-native"
+    ? prepared.snapshot
+    : undefined;
+}
 
 export type CodexAppServerPreparedAuth =
   | { kind: "api-key"; apiKey: string }

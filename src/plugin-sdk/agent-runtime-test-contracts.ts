@@ -62,6 +62,8 @@ export {
   textOrphanLeaf,
 } from "./test-helpers/agents/transcript-repair-runtime-contract.js";
 
+export { withSyntheticScopedNativeCodexPlanForTest } from "./test-helpers/agents/scoped-native-codex-plan.js";
+
 export { buildEmbeddedRunPayloads } from "../agents/embedded-agent-runner/run/payloads.js";
 export { subscribeEmbeddedAgentSession } from "../agents/embedded-agent-subscribe.js";
 export {

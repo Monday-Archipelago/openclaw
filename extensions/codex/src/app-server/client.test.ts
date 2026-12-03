@@ -196,6 +196,166 @@ describe("CodexAppServerClient", () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain("secret-value");
   });
 
+  it("materializes scoped external auth only at the admitted wire write", async () => {
+    const harness = createHarness();
+    let release: (() => void) | undefined;
+    const builder = vi.fn(() => ({
+      type: "chatgptAuthTokens" as const,
+      accessToken: "synthetic-external-access",
+      chatgptAccountId: "synthetic-account",
+      chatgptPlanType: null,
+    }));
+    const pending = harness.client.requestScopedExternalAuth(builder, {
+      assertCurrent: () => {},
+      withCurrent: (write) =>
+        new Promise<void>((resolve) => {
+          release = () => {
+            write();
+            resolve();
+          };
+        }),
+    });
+    expect(builder).not.toHaveBeenCalled();
+    expect(harness.writes).toHaveLength(0);
+    release!();
+    const sent = JSON.parse(await harness.waitForWrite(0));
+    expect(sent.method).toBe("account/login/start");
+    expect(sent.params).toEqual(builder.mock.results[0]?.value);
+    expect(builder).toHaveBeenCalledTimes(1);
+    harness.send({ id: sent.id, result: { type: "chatgptAuthTokens" } });
+    await pending;
+  });
+
+  it("never materializes a scoped bearer after a delayed prewrite denial", async () => {
+    const harness = createHarness();
+    let release: (() => void) | undefined;
+    let current = true;
+    const builder = vi.fn(() => ({
+      type: "chatgptAuthTokens" as const,
+      accessToken: "synthetic-external-access",
+      chatgptAccountId: "synthetic-account",
+      chatgptPlanType: null,
+    }));
+    const pending = harness.client.requestScopedExternalAuth(builder, {
+      assertCurrent: () => {
+        if (!current) {
+          throw new Error("synthetic-denial");
+        }
+      },
+      withCurrent: async (write) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        write();
+      },
+    });
+    const rejection = expect(pending).rejects.toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+    });
+    current = false;
+    release!();
+    await rejection;
+    expect(builder).not.toHaveBeenCalled();
+    expect(harness.writes).toHaveLength(0);
+  });
+
+  it("never retries a scoped external login after an overload or echoes its error", async () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    const builder = vi.fn(() => ({
+      type: "chatgptAuthTokens" as const,
+      accessToken: "synthetic-external-access",
+      chatgptAccountId: "synthetic-account",
+      chatgptPlanType: null,
+    }));
+    const pending = harness.client.requestScopedExternalAuth(builder, {
+      assertCurrent: () => {},
+    });
+    const rejection = pending.catch((error: unknown) => error);
+    const sent = JSON.parse(harness.writes[0] ?? "{}");
+    harness.send({
+      id: sent.id,
+      error: { code: -32_001, message: "synthetic-external-access" },
+    });
+    const denied = await rejection;
+    expect(denied).toMatchObject({ code: "SCOPED_OAUTH_DELEGATION", reason: "unusable" });
+    expect(denied).not.toHaveProperty("cause");
+    expect(String(denied)).not.toContain("synthetic-external-access");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(builder).toHaveBeenCalledTimes(1);
+    expect(harness.writes).toHaveLength(1);
+  });
+
+  it("retires scoped external auth at the first refresh callback before ordinary handlers", async () => {
+    const harness = createHarness();
+    const ordinaryRefresh = vi.fn(() => ({ accessToken: "must-not-be-used" }));
+    harness.client.addRequestHandler(ordinaryRefresh);
+    const login = harness.client.requestScopedExternalAuth(
+      () => ({
+        type: "chatgptAuthTokens",
+        accessToken: "synthetic-external-access",
+        chatgptAccountId: "synthetic-account",
+        chatgptPlanType: null,
+      }),
+      { assertCurrent: () => {} },
+    );
+    const sent = JSON.parse(await harness.waitForWrite(0));
+    harness.send({ id: sent.id, result: { type: "chatgptAuthTokens" } });
+    await login;
+    const pending = harness.client.request("model/list", {});
+    const rejection = expect(pending).rejects.toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+      reason: "force-refresh",
+    });
+    harness.send({
+      id: 123,
+      method: "account/chatgptAuthTokens/refresh",
+      params: { reason: "unauthorized" },
+    });
+    await rejection;
+    expect(ordinaryRefresh).not.toHaveBeenCalled();
+    expect(harness.client.getCloseError()).toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+      reason: "force-refresh",
+    });
+    const denial = JSON.parse(await harness.waitForWrite(2));
+    expect(denial).toMatchObject({ id: 123, error: { code: -32603 } });
+    expect(JSON.stringify(denial)).not.toContain("synthetic-external-access");
+    await expect(harness.client.request("account/login/start", {})).rejects.toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+    });
+    await harness.client.closeAndWait();
+  });
+
+  it("retires a scoped client before a stale subsequent effect reaches the wire", async () => {
+    const harness = createHarness();
+    let current = true;
+    const login = harness.client.requestScopedExternalAuth(
+      () => ({
+        type: "chatgptAuthTokens",
+        accessToken: "synthetic-external-access",
+        chatgptAccountId: "synthetic-account",
+        chatgptPlanType: null,
+      }),
+      {
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("synthetic-owner-lost");
+          }
+        },
+      },
+    );
+    const sent = JSON.parse(await harness.waitForWrite(0));
+    harness.send({ id: sent.id, result: { type: "chatgptAuthTokens" } });
+    await login;
+    current = false;
+    await expect(harness.client.request("model/list", {})).rejects.toMatchObject({
+      code: "SCOPED_OAUTH_DELEGATION",
+    });
+    expect(harness.writes).toHaveLength(1);
+    await harness.client.closeAndWait();
+  });
+
   it("aborts while waiting to retry an overloaded request", async () => {
     vi.useFakeTimers();
     const harness = createHarness();

@@ -19,6 +19,12 @@ import {
   resolveApiKeyForProfile,
   resolveAuthProfileOrder,
 } from "./auth-profiles.js";
+import {
+  captureScopedNativeCodexAccessForProfile,
+  getScopedOAuthCandidate,
+} from "./auth-profiles/runtime-scope.js";
+import { ScopedOAuthDelegationError } from "./auth-profiles/scoped-oauth-delegation.js";
+import { reportScopedOAuthBoundary } from "./auth-profiles/scoped-oauth-diagnostic.js";
 import * as cliCredentials from "./cli-credentials.js";
 import {
   CUSTOM_LOCAL_AUTH_MARKER,
@@ -104,7 +110,7 @@ function resolveModelAuthModeFromStore(
   const profiles = listProfilesForProvider(authStore, resolved);
   const modes = new Set(
     profiles
-      .map((id) => authStore.profiles[id]?.type)
+      .map((id) => (getScopedOAuthCandidate(id) ? "oauth" : authStore.profiles[id]?.type))
       .filter((mode) => mode === "oauth" || mode === "token" || mode === "api_key"),
   );
   if (modes.size >= 2) {
@@ -217,16 +223,36 @@ export async function hasAvailableAuthForProvider(params: {
       ) {
         return true;
       }
-      const candidateCredential = store.profiles[candidate];
-      const candidateType = candidateCredential?.type;
+      const delegated = getScopedOAuthCandidate(candidate);
+      const candidateCredential = delegated ? undefined : store.profiles[candidate];
+      const candidateType = delegated ? "oauth" : candidateCredential?.type;
       if (
         candidateType &&
         !allowsAuth(
           authConfig.profileTypeToAuthMode(candidateType),
-          candidateCredential?.type === "oauth" ? candidateCredential.authFlow : undefined,
+          delegated?.authFlow ??
+            (candidateCredential?.type === "oauth" ? candidateCredential.authFlow : undefined),
         )
       ) {
         continue;
+      }
+      // Readiness is not a bearer handoff. Native scoped auth is deliberately
+      // rejected by the generic resolver, even while its projection is current.
+      if (delegated?.route === "native-codex") {
+        if (
+          delegated.provider !== "openai" ||
+          normalizeProviderId(provider) !== "openai" ||
+          params.modelApi !== "openai-chatgpt-responses" ||
+          (params.modelBaseUrl !== undefined &&
+            !["https://chatgpt.com/backend-api", "https://chatgpt.com/backend-api/codex"].includes(
+              params.modelBaseUrl.replace(/\/+$/u, ""),
+            ))
+        ) {
+          throw new ScopedOAuthDelegationError("unusable", "readiness");
+        }
+        captureScopedNativeCodexAccessForProfile(candidate).assertCurrent();
+        reportScopedOAuthBoundary("readiness", "passed");
+        return true;
       }
       const resolved = await resolveApiKeyForProfile({
         cfg,
@@ -240,12 +266,15 @@ export async function hasAvailableAuthForProvider(params: {
         resolved &&
         allowsAuth(
           mode ? authConfig.profileTypeToAuthMode(mode) : "api-key",
-          credential?.type === "oauth" ? credential.authFlow : undefined,
+          resolved.authFlow ?? (credential?.type === "oauth" ? credential.authFlow : undefined),
         )
       ) {
         return true;
       }
     } catch (err) {
+      if (err instanceof ScopedOAuthDelegationError) {
+        throw err;
+      }
       log.debug?.(`auth profile "${candidate}" failed for provider "${provider}": ${String(err)}`);
     }
   }

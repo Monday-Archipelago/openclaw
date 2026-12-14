@@ -17,7 +17,7 @@ export function commandStdio(start: ServiceChildStart) {
     setStdioEntry(stdio, start.secretFd, start.secretFd);
   }
   const lineageFd = reserveStdioEntry(stdio, start.lineageFd ?? "pipe");
-  const delegatedIpc = reserveDelegatedIpcEntries(stdio, start.delegatedIpc);
+  const delegatedIpc = reserveDelegatedIpcEntries(stdio, start.delegatedIpc, true);
   const inheritedLineageFds = [
     lineageFd,
     ...(start.parentLineageFds ?? []).map((fd) => reserveStdioEntry(stdio, fd)),

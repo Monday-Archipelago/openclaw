@@ -35,6 +35,7 @@ export function reserveStdioEntry(stdio: SpawnStdioEntry[], value: SpawnStdioEnt
 export function reserveDelegatedIpcEntries(
   stdio: SpawnStdioEntry[],
   endpoints: readonly DelegatedIpcEndpoint[] | undefined,
+  inheritExisting = false,
 ): ResolvedDelegatedIpcEndpoint[] {
   const seen = new Set<number>();
   return (endpoints ?? []).map((endpoint) => {
@@ -44,7 +45,10 @@ export function reserveDelegatedIpcEntries(
     if (endpoint.direction !== "duplex" && endpoint.direction !== "host-to-child" && endpoint.direction !== "child-to-host") {
       throw new Error("Unsupported delegated IPC endpoint direction");
     }
-    const fd = endpoint.fd === undefined ? reserveStdioEntry(stdio, "pipe") : reserveStdioEntryAt(stdio, endpoint.fd);
+    if (inheritExisting && endpoint.fd !== undefined && stdio[endpoint.fd] !== undefined && stdio[endpoint.fd] !== "ignore") {
+      throw new Error("delegated IPC fd " + endpoint.fd + " collides with an existing transport");
+    }
+    const fd = endpoint.fd === undefined ? reserveStdioEntry(stdio, "pipe") : inheritExisting ? (validateStdioFd(endpoint.fd, "delegated IPC fd"), setStdioEntry(stdio, endpoint.fd, endpoint.fd), endpoint.fd) : reserveStdioEntryAt(stdio, endpoint.fd);
     if (seen.has(fd)) {
       throw new Error("Duplicate delegated IPC endpoint fd " + fd);
     }

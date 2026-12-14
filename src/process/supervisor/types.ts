@@ -64,6 +64,12 @@ export type SpawnSecretInput = {
   createData: () => Buffer;
 };
 
+export type DelegatedIpcEndpoint = {
+  readonly role: "delegated";
+  readonly direction: "duplex" | "host-to-child" | "child-to-host";
+  readonly fd?: number;
+};
+
 export type ProcessAdapterConstruction = {
   sandboxTransport?: true;
   executionIntent?: ProcessExecutionIntent;

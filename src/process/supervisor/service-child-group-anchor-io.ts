@@ -17,6 +17,7 @@ export function commandStdio(start: ServiceChildStart) {
     setStdioEntry(stdio, start.secretFd, start.secretFd);
   }
   const lineageFd = reserveStdioEntry(stdio, start.lineageFd ?? "pipe");
+  const delegatedIpc = (start.delegatedIpc ?? []).map((endpoint) => ({ ...endpoint, fd: reserveStdioEntry(stdio, endpoint.fd ?? "pipe") }));
   const inheritedLineageFds = [
     lineageFd,
     ...(start.parentLineageFds ?? []).map((fd) => reserveStdioEntry(stdio, fd)),
@@ -24,7 +25,7 @@ export function commandStdio(start: ServiceChildStart) {
   if (start.ownedWorker) {
     stdio.push("ipc");
   }
-  return { stdio, lineageFd, inheritedLineageFds };
+  return { stdio, lineageFd, inheritedLineageFds, delegatedIpc };
 }
 
 export function delay(ms: number, retainOwner = false): Promise<void> {

@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launch-receipt.js";
 import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
 import type { BrokerError } from "../spawn-broker/protocol.js";
-import type { ReleasedProcess } from "./types.js";
+import type { ReleasedProcess, DelegatedIpcEndpoint } from "./types.js";
 
 export type ServiceChildStart = {
   executionIntent?: ProcessExecutionIntent;
@@ -17,6 +17,7 @@ export type ServiceChildStart = {
   env?: Record<string, string>;
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";
   secretFd?: number;
+  delegatedIpc?: DelegatedIpcEndpoint[];
   terminateOnHostLoss?: true;
   detachedPayload?: true;
   controlFd?: number;

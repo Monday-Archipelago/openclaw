@@ -22,6 +22,7 @@ import {
 import { joinStartupFailureCleanup } from "./service-child-relay-retirement.js";
 import { reserveStdioEntry } from "./service-child-stdio.js";
 import type {
+  DelegatedIpcEndpoint,
   ProcessAdapterConstruction,
   ProcessRelease,
   ReleasedProcess,
@@ -41,6 +42,7 @@ export type ServiceChildRelayParams = ProcessAdapterConstruction & {
   prepareInput?: () => void | Promise<void>;
   prepareTargetSpawn?: () => void | Promise<void>;
   secretInput?: SpawnSecretInput;
+  delegatedIpc?: readonly DelegatedIpcEndpoint[];
   stderrDestination?: Writable;
   stdoutConsumption?: "awaited";
   terminateOnHostLoss?: true;
@@ -205,6 +207,8 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
     const parentLineageFds = useWindowsJobAnchor
       ? []
       : getInheritedProcessLineageFds().map((fd) => reserveStdioEntry(stdio, fd));
+    if (params.delegatedIpc?.some((endpoint) => endpoint.role !== "delegated")) throw new Error("Unsupported delegated IPC endpoint role");
+    const delegatedIpc = (params.delegatedIpc ?? []).map((endpoint) => ({ ...endpoint, fd: reserveStdioEntry(stdio, endpoint.fd ?? "pipe") }));
     reserveStdioEntry(stdio, "ipc");
     return {
       releaseOnRootExit:
@@ -218,6 +222,7 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
       nativeProcessOwner: useNativeProcessOwner ? nativeProcessOwner : undefined,
       controlFd,
       lineageFd,
+      delegatedIpc,
       ownership: params.ownedWorker
         ? {
             ownedWorker: true as const,
@@ -280,6 +285,7 @@ export function createServiceChildStart(
     env: toStringEnv(params.env ?? process.env),
     stdinMode: params.stdinMode,
     secretFd: params.secretInput?.fd,
+    delegatedIpc: preparation.delegatedIpc,
     terminateOnHostLoss: params.terminateOnHostLoss,
     controlFd: preparation.controlFd,
     ...preparation.ownership,

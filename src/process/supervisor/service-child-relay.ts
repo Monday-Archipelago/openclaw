@@ -181,7 +181,7 @@ function runServiceChildRelay(): void {
       : resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor");
     const stdio: SpawnStdioEntry[] = ["inherit", "inherit", "inherit"];
     parentLineageFds = start.parentLineageFds ?? [];
-    for (const fd of [start.controlFd, start.lineageFd, ...parentLineageFds, start.secretFd]) {
+    for (const fd of [start.controlFd, start.lineageFd, ...parentLineageFds, start.secretFd, ...(start.delegatedIpc ?? []).map((endpoint) => endpoint.fd)]) {
       if (fd !== undefined) {
         setStdioEntry(stdio, fd, fd);
       }
@@ -234,6 +234,9 @@ function runServiceChildRelay(): void {
       closeSync(start.controlFd!);
       if (start.lineageFd !== undefined) {
         closeSync(start.lineageFd);
+      }
+      for (const endpoint of start.delegatedIpc ?? []) {
+        if (endpoint.fd !== undefined) closeSync(endpoint.fd);
       }
       if (process.versions.bun) {
         for (const fd of [1, 2]) {

@@ -70,6 +70,10 @@ export type DelegatedIpcEndpoint = {
   readonly fd?: number;
 };
 
+export type ResolvedDelegatedIpcEndpoint = DelegatedIpcEndpoint & {
+  readonly fd: number;
+};
+
 export type ProcessAdapterConstruction = {
   sandboxTransport?: true;
   executionIntent?: ProcessExecutionIntent;

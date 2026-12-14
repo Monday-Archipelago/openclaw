@@ -43,7 +43,7 @@ import {
   retireAnchor,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
-import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
+import type { AwaitedStdoutConsumer, ProcessAdapterStartup, ResolvedDelegatedIpcEndpoint } from "./types.js";
 
 type CommandTreeSignal = "SIGTERM" | "SIGKILL";
 type CommandCleanup = NonNullable<SpawnResult["cleanup"]>;
@@ -105,6 +105,14 @@ export async function createServiceChildRelayAdapter(
   const control = controlFd === undefined ? null : (child.stdio[controlFd] as Duplex | null);
   // SAFETY: lineageFd was reserved as a pipe in this exact spawn stdio array.
   const lineage = lineageFd === undefined ? null : (child.stdio[lineageFd] as Readable | null);
+  const delegatedIpc = preparation.delegatedIpc.map((endpoint) => {
+    const stream = child.stdio[endpoint.fd] as Duplex | null;
+    if (!stream) throw new Error("delegated IPC transport fd is unavailable");
+    return { ...endpoint, stream };
+  });
+  child.once("exit", () => {
+    for (const endpoint of delegatedIpc) endpoint.stream.destroy();
+  });
   if (
     !child.connected ||
     (!useWindowsJobAnchor && (!control || !lineage || !child.stdout || !child.stderr))
@@ -745,6 +753,7 @@ export async function createServiceChildRelayAdapter(
       return params.ownedWorker ? anchorPid : commandPid;
     },
     stdin,
+    delegatedIpc,
     oomScoreWrapperSelected: params.oomScoreWrapperSelected,
     supportsRawOutput: !useWindowsJobAnchor,
     onStdout: stdoutRelay.subscribe,

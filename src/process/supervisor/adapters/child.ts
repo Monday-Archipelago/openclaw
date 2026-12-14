@@ -31,6 +31,7 @@ import { createOutputRelay } from "../service-child-output-relay.js";
 import { createServiceChildRelayAdapter } from "../service-child-relay-host.js";
 import type {
   AwaitedStdoutConsumer,
+  DelegatedIpcEndpoint,
   ChildStdinMode,
   ProcessAdapterConstruction,
   ProcessAdapterStartup,
@@ -114,6 +115,7 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   prepareTargetSpawn?: () => void | Promise<void>;
   stdinMode?: ChildStdinMode;
   secretInput?: SpawnSecretInput;
+  delegatedIpc?: readonly DelegatedIpcEndpoint[];
   stderrDestination?: Writable;
 } & (
     | { argv: string[]; anchoredShellCommand?: never; stdoutConsumption?: "awaited" }
@@ -142,6 +144,7 @@ export async function createChildAdapter(
       cwd: params.cwd,
       env: params.env,
       stdinMode: "pipe-closed",
+      delegatedIpc: params.delegatedIpc,
       oomScoreWrapperSelected: false,
       abortSignal: params.abortSignal,
       onSpawnCleanup: params.onSpawnCleanup,
@@ -191,6 +194,7 @@ export async function createChildAdapter(
       input: params.input,
       prepareInput: params.prepareInput,
       secretInput: params.secretInput,
+      delegatedIpc: params.delegatedIpc,
       oomScoreWrapperSelected: preparedSpawn.wrapped,
       abortSignal: params.abortSignal,
       onSpawnCleanup: params.onSpawnCleanup,

@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import type { Writable } from "node:stream";
+import type { Duplex, Writable } from "node:stream";
 import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launch-receipt.js";
@@ -20,12 +20,13 @@ import {
   type ServiceChildStart,
 } from "./service-child-protocol.js";
 import { joinStartupFailureCleanup } from "./service-child-relay-retirement.js";
-import { reserveStdioEntry } from "./service-child-stdio.js";
+import { reserveDelegatedIpcEntries, reserveStdioEntry } from "./service-child-stdio.js";
 import type {
   DelegatedIpcEndpoint,
   ProcessAdapterConstruction,
   ProcessRelease,
   ReleasedProcess,
+  ResolvedDelegatedIpcEndpoint,
   SpawnProcessAdapter,
   SpawnSecretInput,
 } from "./types.js";
@@ -68,6 +69,7 @@ export type ServiceChildRelayAdapter = SpawnProcessAdapter<NodeJS.Signals | null
   confirmExtinction: () => boolean;
   openStartGate?: () => Promise<void>;
   closeStartGate?: () => void;
+  delegatedIpc: readonly (ResolvedDelegatedIpcEndpoint & { stream: Duplex })[];
 } & Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">>;
 
 export function assertServiceChildSpawn(
@@ -207,8 +209,10 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
     const parentLineageFds = useWindowsJobAnchor
       ? []
       : getInheritedProcessLineageFds().map((fd) => reserveStdioEntry(stdio, fd));
-    if (params.delegatedIpc?.some((endpoint) => endpoint.role !== "delegated")) throw new Error("Unsupported delegated IPC endpoint role");
-    const delegatedIpc = (params.delegatedIpc ?? []).map((endpoint) => ({ ...endpoint, fd: reserveStdioEntry(stdio, endpoint.fd ?? "pipe") }));
+    if (params.delegatedIpc?.length && (process.platform !== "linux" || Boolean(process.versions.bun))) {
+      throw new Error("Delegated IPC requires the Linux Node service-child transport");
+    }
+    const delegatedIpc = reserveDelegatedIpcEntries(stdio, params.delegatedIpc);
     reserveStdioEntry(stdio, "ipc");
     return {
       releaseOnRootExit:

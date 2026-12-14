@@ -42,13 +42,25 @@ export function reserveDelegatedIpcEntries(
     if (endpoint.role !== "delegated") {
       throw new Error("Unsupported delegated IPC endpoint role");
     }
-    if (endpoint.direction !== "duplex" && endpoint.direction !== "host-to-child" && endpoint.direction !== "child-to-host") {
-      throw new Error("Unsupported delegated IPC endpoint direction");
+    if (endpoint.direction !== "duplex") {
+      throw new Error("Only duplex delegated IPC endpoints are supported");
     }
-    if (inheritExisting && endpoint.fd !== undefined && stdio[endpoint.fd] !== undefined && stdio[endpoint.fd] !== "ignore") {
+    if (
+      inheritExisting &&
+      endpoint.fd !== undefined &&
+      stdio[endpoint.fd] !== undefined &&
+      stdio[endpoint.fd] !== "ignore"
+    ) {
       throw new Error("delegated IPC fd " + endpoint.fd + " collides with an existing transport");
     }
-    const fd = endpoint.fd === undefined ? reserveStdioEntry(stdio, "pipe") : inheritExisting ? (validateStdioFd(endpoint.fd, "delegated IPC fd"), setStdioEntry(stdio, endpoint.fd, endpoint.fd), endpoint.fd) : reserveStdioEntryAt(stdio, endpoint.fd);
+    const fd =
+      endpoint.fd === undefined
+        ? reserveStdioEntry(stdio, "pipe")
+        : inheritExisting
+          ? (validateStdioFd(endpoint.fd, "delegated IPC fd"),
+            setStdioEntry(stdio, endpoint.fd, endpoint.fd),
+            endpoint.fd)
+          : reserveStdioEntryAt(stdio, endpoint.fd);
     if (seen.has(fd)) {
       throw new Error("Duplicate delegated IPC endpoint fd " + fd);
     }

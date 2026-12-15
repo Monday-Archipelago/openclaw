@@ -317,6 +317,7 @@ export async function processGatewayAllowlist(
   // Assigned only after registration, so every strict commit uses the
   // gateway's approval record rather than a caller-created identifier.
   let committedApprovalId: string | undefined;
+  let strictLaunchRegistration: Awaited<ReturnType<typeof registerExecApprovalRequestForHostOrThrow>> | undefined;
   const assertCurrent = () => {
     if (!assertCommittedAuthorization) {
       throw new Error("Exec authorization has not been committed");
@@ -794,9 +795,6 @@ export async function processGatewayAllowlist(
     }
 
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
-    let strictLaunchRegistration:
-      | Awaited<ReturnType<typeof registerExecApprovalRequestForHostOrThrow>>
-      | undefined;
     const registerGatewayApproval = async (approvalId: string) =>
       (strictLaunchRegistration = await registerExecApprovalRequestForHostOrThrow({
         approvalTransport: params.approvalTransport,

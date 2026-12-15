@@ -314,6 +314,9 @@ export async function processGatewayAllowlist(
     return { ...state, approvedByAsk: deniedReason === null, deniedReason };
   };
   let assertCommittedAuthorization: (() => void) | undefined;
+  // Assigned only after registration, so every strict commit uses the
+  // gateway's approval record rather than a caller-created identifier.
+  let committedApprovalId: string | undefined;
   const assertCurrent = () => {
     if (!assertCommittedAuthorization) {
       throw new Error("Exec authorization has not been committed");
@@ -325,8 +328,11 @@ export async function processGatewayAllowlist(
     resolvedPath?: string;
     allowAlwaysDecision?: AllowAlwaysPersistenceDecision;
   }) => {
-    if (params.strictLaunch && options.source === "explicit-approval" && approvalId) {
-      assertStrictLaunchApproval(params.strictLaunch, approvalId);
+    if (params.strictLaunch && options.source === "explicit-approval") {
+      if (!committedApprovalId) {
+        throw new Error("strict launch approval record is not registered");
+      }
+      assertStrictLaunchApproval(params.strictLaunch, committedApprovalId);
     }
     const policyAuthorization =
       options.source === "current-policy" || options.source === "ask-fallback";
@@ -368,11 +374,10 @@ export async function processGatewayAllowlist(
         requireDurableAllowlistApproval:
           policyAuthorization && durableApprovalRequirement === "segment-allowlist",
         ...(params.strictLaunch ? { strictLaunch: params.strictLaunch.descriptor } : {}),
-        ...(params.strictLaunch &&
-        (options.source === "explicit-approval" || options.source === "current-policy")
+        ...(params.strictLaunch && options.source === "explicit-approval"
           ? {
               strictLaunchApproval: {
-                approvalId,
+                approvalId: committedApprovalId ?? "",
                 decision:
                   options.source === "explicit-approval"
                     ? ("allow-once" as const)
@@ -840,6 +845,7 @@ export async function processGatewayAllowlist(
     if (params.strictLaunch) {
       bindStrictLaunchApproval(params.strictLaunch, approvalId);
     }
+    committedApprovalId = approvalId;
     emitApprovalEvent({
       action: "exec.approval.requested",
       outcome: "success",

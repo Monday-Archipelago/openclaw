@@ -104,6 +104,9 @@ export function consumeStrictLaunchCapability(value: StrictLaunchCapability): vo
     throw new Error("strict launch capability was already consumed");
   }
   state.consumed = true;
+  if (state.approvalId) {
+    approvalOwners.delete(state.approvalId);
+  }
 }
 
 export function assertStrictLaunchDescriptor(descriptor: StrictLaunchDescriptor): void {
@@ -162,7 +165,10 @@ export function assertStrictLaunchApproval(
   approvalId: string,
 ): void {
   assertStrictLaunchCapability(value);
-  if (prepared.get(value)?.approvalId !== approvalId) {
+  if (
+    prepared.get(value)?.approvalId !== approvalId ||
+    approvalOwners.get(approvalId) !== value
+  ) {
     throw new Error("strict launch approval binding is missing or replayed");
   }
 }

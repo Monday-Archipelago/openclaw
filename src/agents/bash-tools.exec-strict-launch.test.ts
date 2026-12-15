@@ -5,6 +5,7 @@ import {
   assertStrictLaunchInputs,
   assertStrictLaunchMatches,
   bindStrictLaunchApproval,
+  consumeStrictLaunchCapability,
   prepareStrictLaunchDescriptor,
 } from "./bash-tools.exec-strict-launch.js";
 const syntheticArgv = () => [
@@ -74,5 +75,14 @@ describe("strict launch binding", () => {
     expect(() => assertStrictLaunchApproval(capability, "approval-1")).not.toThrow();
     expect(() => bindStrictLaunchApproval(capability, "approval-2")).toThrow("cannot be replaced");
     expect(() => assertStrictLaunchApproval(capability, "approval-2")).toThrow("missing or replayed");
+  });
+
+  it("retires the server-record binding when the operation is consumed", () => {
+    const capability = fixture();
+    bindStrictLaunchApproval(capability, "approval-consumed");
+    consumeStrictLaunchCapability(capability);
+    expect(() => assertStrictLaunchApproval(capability, "approval-consumed")).toThrow(
+      "missing or replayed",
+    );
   });
 });

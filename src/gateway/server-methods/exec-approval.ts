@@ -36,6 +36,7 @@ import { normalizeCommandSpans } from "../../shared/exec-approval-command-spans.
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { prepareExecApprovalParticipation } from "../exec-approval-participation.js";
 import { InvalidApprovalIdError } from "../exec-approval-registration.js";
+import { assertStrictLaunchDescriptor } from "../../agents/bash-tools.exec-strict-launch.js";
 import {
   buildCronExecOperationBinding,
   parseCronExecOperationBinding,
@@ -150,6 +151,14 @@ export function createExecApprovalHandlers(
         if (p.strictLaunch && host !== "gateway") {
           rejectRequest("strict launch approval supports gateway-local execution only");
           return;
+        }
+        if (p.strictLaunch) {
+          try {
+            assertStrictLaunchDescriptor(p.strictLaunch);
+          } catch {
+            rejectRequest("strict launch approval descriptor is not an approved operation");
+            return;
+          }
         }
         if (
           trustedAgentRuntime &&

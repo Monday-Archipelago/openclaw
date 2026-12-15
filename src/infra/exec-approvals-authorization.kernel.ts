@@ -44,15 +44,17 @@ export function assertCurrentUsageAuthorization(params: {
   if (params.authorization.strictLaunch) {
     const strict = params.authorization.strictLaunch;
     const receipt = params.authorization.strictLaunchApproval;
+    const receiptValid =
+      receipt &&
+      (receipt.decision === "allow-once" || receipt.decision === "current-policy") &&
+      receipt.sessionId === strict.sessionId &&
+      receipt.sessionKey === strict.sessionKey &&
+      receipt.runId === strict.runId &&
+      receipt.ownerScope === strict.ownerScope;
     if (
-      !receipt ||
-      (receipt.decision !== "allow-once" && receipt.decision !== "current-policy") ||
-      receipt.sessionId !== strict.sessionId ||
-      receipt.sessionKey !== strict.sessionKey ||
-      receipt.runId !== strict.runId ||
-      receipt.ownerScope !== strict.ownerScope ||
-      (params.authorization.source !== "explicit-approval" &&
-        params.authorization.source !== "current-policy")
+      params.authorization.source === "explicit-approval"
+        ? !receiptValid || receipt?.decision !== "allow-once"
+        : params.authorization.source !== "current-policy" || (receipt && !receiptValid)
     ) {
       throw new Error("Strict launch approval authority is missing or mismatched");
     }

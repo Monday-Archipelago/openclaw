@@ -25,9 +25,8 @@ function boundedError(error: Error): BrokerError {
   return {
     message: boundedText(detail.message, 2048) ?? "Unknown error",
     code: boundedText(detail.code, 128),
-    errno: typeof detail.errno === "number" && Number.isFinite(detail.errno)
-      ? detail.errno
-      : undefined,
+    errno:
+      typeof detail.errno === "number" && Number.isFinite(detail.errno) ? detail.errno : undefined,
     syscall: boundedText(detail.syscall, 128),
     path: boundedText(detail.path, 4096),
   };

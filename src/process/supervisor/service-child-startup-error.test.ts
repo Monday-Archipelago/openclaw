@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
-import {
-  encodeServiceChildMessage,
-  readServiceChildMessage,
-} from "./service-child-protocol.js";
+import { encodeServiceChildMessage, readServiceChildMessage } from "./service-child-protocol.js";
 import { serializeServiceChildStartupError } from "./service-child-startup-error.js";
 
 function primaryError() {
@@ -18,9 +15,7 @@ function primaryError() {
 describe("service-child startup error details", () => {
   it("preserves ordinary startup error semantics without close failures", () => {
     const primary = primaryError();
-    expect(serializeServiceChildStartupError(primary, {})).toEqual(
-      serializeBrokerError(primary),
-    );
+    expect(serializeServiceChildStartupError(primary, {})).toEqual(serializeBrokerError(primary));
   });
 
   it.each(["delegated", "lineage", "both"] as const)(

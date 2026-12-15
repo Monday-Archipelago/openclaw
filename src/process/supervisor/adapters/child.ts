@@ -152,6 +152,17 @@ export async function createChildAdapter(
     });
   }
 
+  if (
+    params.delegatedIpc?.length &&
+    !(
+      !params.ownedWorker &&
+      process.platform !== "win32" &&
+      (params.ownProcessTree === true || process.env.OPENCLAW_SERVICE_MARKER?.trim())
+    )
+  ) {
+    throw new Error("delegated IPC requires the Linux service-child transport");
+  }
+
   const baseEnv = params.env ? toStringEnv(params.env) : undefined;
   const windowsShell = process.platform === "win32" && params.windowsShell === true;
   const invocation = windowsShell

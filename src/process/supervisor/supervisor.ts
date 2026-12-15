@@ -371,6 +371,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 prepareInput: input.prepareInput,
                 stdinMode: input.stdinMode,
                 secretInput: input.secretInput,
+                delegatedIpc: input.delegatedIpc,
               });
       const nativeExtinctionPromise = startupPromise
         .then(

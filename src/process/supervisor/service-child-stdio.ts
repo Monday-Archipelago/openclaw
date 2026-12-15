@@ -1,8 +1,10 @@
 import type { SpawnStdioEntry } from "../spawn-secret-input.js";
 import type { DelegatedIpcEndpoint, ResolvedDelegatedIpcEndpoint } from "./types.js";
 
+const MAX_DELEGATED_IPC_FD = 32;
+
 export function validateStdioFd(fd: number, label: string): void {
-  if (!Number.isSafeInteger(fd) || fd < 3) {
+  if (!Number.isSafeInteger(fd) || fd < 3 || fd >= MAX_DELEGATED_IPC_FD) {
     throw new Error(label + " must be a safe file descriptor greater than 2");
   }
 }

@@ -43,7 +43,11 @@ import {
   retireAnchor,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
-import type { AwaitedStdoutConsumer, ProcessAdapterStartup, ResolvedDelegatedIpcEndpoint } from "./types.js";
+import type {
+  AwaitedStdoutConsumer,
+  ProcessAdapterStartup,
+  ResolvedDelegatedIpcEndpoint,
+} from "./types.js";
 
 type CommandTreeSignal = "SIGTERM" | "SIGKILL";
 type CommandCleanup = NonNullable<SpawnResult["cleanup"]>;
@@ -105,11 +109,21 @@ export async function createServiceChildRelayAdapter(
   const control = controlFd === undefined ? null : (child.stdio[controlFd] as Duplex | null);
   // SAFETY: lineageFd was reserved as a pipe in this exact spawn stdio array.
   const lineage = lineageFd === undefined ? null : (child.stdio[lineageFd] as Readable | null);
-  const delegatedIpc = preparation.delegatedIpc.map((endpoint) => {
-    const stream = child.stdio[endpoint.fd] as Duplex | null;
-    if (!stream) throw new Error("delegated IPC transport fd is unavailable");
-    return { ...endpoint, stream };
-  });
+  const delegatedIpc: Array<ResolvedDelegatedIpcEndpoint & { stream: Duplex }> = [];
+  try {
+    for (const endpoint of preparation.delegatedIpc) {
+      const stream = child.stdio[endpoint.fd] as Duplex | null;
+      if (!stream || stream.destroyed || !stream.readable || !stream.writable) {
+        throw new Error("delegated IPC transport fd is unavailable or not duplex");
+      }
+      delegatedIpc.push({ ...endpoint, stream });
+    }
+  } catch (error) {
+    for (const endpoint of delegatedIpc) endpoint.stream.destroy();
+    child.kill("SIGKILL");
+    await cleanup.completion.catch(() => undefined);
+    throw error;
+  }
   child.once("exit", () => {
     for (const endpoint of delegatedIpc) endpoint.stream.destroy();
   });

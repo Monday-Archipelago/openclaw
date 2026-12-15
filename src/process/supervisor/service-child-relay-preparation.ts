@@ -76,6 +76,15 @@ export function assertServiceChildSpawn(
   params: ServiceChildRelayParams,
   onAbort?: () => void,
 ): void {
+  if (
+    params.delegatedIpc?.length &&
+    (params.releaseOnRootExit ||
+      params.ownedWorker ||
+      params.sandboxTransport ||
+      params.terminateOnHostLoss)
+  ) {
+    throw new Error("delegated IPC is unsupported with this service-child custody mode");
+  }
   if (params.abortSignal?.aborted) {
     onAbort?.();
     throw new Error("service child construction aborted");
@@ -209,7 +218,10 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
     const parentLineageFds = useWindowsJobAnchor
       ? []
       : getInheritedProcessLineageFds().map((fd) => reserveStdioEntry(stdio, fd));
-    if (params.delegatedIpc?.length && (process.platform !== "linux" || Boolean(process.versions.bun))) {
+    if (
+      params.delegatedIpc?.length &&
+      (process.platform !== "linux" || Boolean(process.versions.bun))
+    ) {
       throw new Error("Delegated IPC requires the Linux Node service-child transport");
     }
     const delegatedIpc = reserveDelegatedIpcEntries(stdio, params.delegatedIpc);

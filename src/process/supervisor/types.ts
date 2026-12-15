@@ -161,6 +161,7 @@ export type SpawnInput =
       prepareTargetSpawn?: () => void | Promise<void>;
       stdinMode?: ChildStdinMode;
       secretInput?: SpawnSecretInput;
+      delegatedIpc?: readonly DelegatedIpcEndpoint[];
       releaseOnRootExit?: true;
       onStdoutRaw?: (chunk: Buffer) => void;
       onStderrRaw?: (chunk: Buffer) => void;

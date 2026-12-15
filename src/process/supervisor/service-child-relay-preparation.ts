@@ -279,6 +279,7 @@ export function createServiceChildStart(
   preparation: Pick<
     ReturnType<typeof prepareServiceChildRelay>,
     | "controlFd"
+    | "delegatedIpc"
     | "ownership"
     | "useLinuxSubreaper"
     | "nativeProcessOwner"

@@ -110,6 +110,11 @@ export async function createServiceChildRelayAdapter(
   // SAFETY: lineageFd was reserved as a pipe in this exact spawn stdio array.
   const lineage = lineageFd === undefined ? null : (child.stdio[lineageFd] as Readable | null);
   const delegatedIpc: Array<ResolvedDelegatedIpcEndpoint & { stream: Duplex }> = [];
+  const closeDelegatedIpc = () => {
+    for (const endpoint of delegatedIpc) {
+      endpoint.stream.destroy();
+    }
+  };
   try {
     for (const endpoint of preparation.delegatedIpc) {
       const stream = child.stdio[endpoint.fd] as Duplex | null;
@@ -119,14 +124,43 @@ export async function createServiceChildRelayAdapter(
       delegatedIpc.push({ ...endpoint, stream });
     }
   } catch (error) {
-    for (const endpoint of delegatedIpc) endpoint.stream.destroy();
-    child.kill("SIGKILL");
-    await cleanup.completion.catch(() => undefined);
+    // No start/prepare message has been sent: the owner cannot have launched
+    // the payload. Join retirement instead of leaving construction pending.
+    const retired = await new Promise<boolean>((resolve) => {
+      const finish = (confirmed: boolean) => {
+        clearTimeout(timer);
+        child.off("exit", onExit);
+        resolve(confirmed);
+      };
+      const onExit = () => finish(true);
+      const timer = setTimeout(() => finish(false), 5_000);
+      child.once("exit", onExit);
+      // A transport error is not an exit receipt.
+      child.on("error", () => {});
+      try {
+        for (const stream of child.stdio) {
+          stream?.on("error", () => {});
+          stream?.destroy();
+        }
+        if (child.exitCode !== null || child.signalCode !== null) {
+          finish(true);
+          return;
+        }
+        stopServiceChildOwner(child, useLinuxSubreaper);
+      } catch {
+        finish(false);
+      }
+    });
+    if (retired) {
+      cleanup.completion.resolve();
+    } else {
+      cleanup.completion.reject(
+        new Error("delegated IPC owner retirement could not be confirmed", { cause: error }),
+      );
+    }
     throw error;
   }
-  child.once("exit", () => {
-    for (const endpoint of delegatedIpc) endpoint.stream.destroy();
-  });
+  child.once("exit", closeDelegatedIpc);
   if (
     !child.connected ||
     (!useWindowsJobAnchor && (!control || !lineage || !child.stdout || !child.stderr))
@@ -253,6 +287,7 @@ export async function createServiceChildRelayAdapter(
   }
 
   const rejectCleanup = (reason: unknown) => {
+    closeDelegatedIpc();
     settleWait();
     cleanup.completion.reject(reason);
     if (!params.ownedWorker) {
@@ -699,6 +734,7 @@ export async function createServiceChildRelayAdapter(
       }
     },
     retire: () => {
+      closeDelegatedIpc();
       void stdoutRelay.drain();
       unpipeStderr?.();
       void stderrRelay.drain();
@@ -708,6 +744,7 @@ export async function createServiceChildRelayAdapter(
   void ready.catch(() => {});
 
   function kill(signal: NodeJS.Signals = "SIGKILL") {
+    closeDelegatedIpc();
     if (handOff.receipt) {
       return;
     }
@@ -815,6 +852,7 @@ export async function createServiceChildRelayAdapter(
         }
       : undefined,
     dispose: () => {
+      closeDelegatedIpc();
       if (unpipeStderr) {
         unpipeStderr();
         child.stderr?.destroy();

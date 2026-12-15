@@ -42,12 +42,24 @@ import {
   type ServiceChildStart,
 } from "./service-child-protocol.js";
 
+import { validateInheritedDelegatedIpc } from "./service-child-stdio.js";
+
 type AnchorState = "starting" | "active" | "closing" | "closed";
 declare const WORKER_DEPLOY_BUILD: boolean;
 
 export function runServiceChildGroupAnchor(): void {
   const launchGrant = createDeferredCore();
   let start: ServiceChildStart | undefined;
+  let delegatedFd: number | undefined;
+  const closeDelegatedFd = () => {
+    const fd = delegatedFd;
+    // Consume ownership before close: even a failed close must not be retried
+    // against a numeric descriptor that may have been reused.
+    delegatedFd = undefined;
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+  };
   let subreaper: ReturnType<typeof acquireLinuxChildSubreaper> | undefined;
   let descendantsReaped = false;
   let state: AnchorState = "starting";
@@ -172,7 +184,13 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const reportStartupFailure = async (cause: unknown, hardKill = false) => {
-    const error = toErrorObject(cause, "Service child failed to start");
+    let error = toErrorObject(cause, "Service child failed to start");
+    try {
+      closeDelegatedFd();
+    } catch (closeError) {
+      error = new AggregateError([error, closeError], "Service child delegated fd retirement failed");
+      hardKill = true;
+    }
     closeInheritedLineage();
     await send({
       type: "startup-error",
@@ -519,6 +537,18 @@ export function runServiceChildGroupAnchor(): void {
       (socket as Socket & { connect(options: { fd: number }): Socket }).connect({ fd: controlFd });
     }
 
+    try {
+      validateInheritedDelegatedIpc(next.delegatedIpc, [
+        next.controlFd,
+        next.lineageFd,
+        next.secretFd,
+        ...(next.parentLineageFds ?? []),
+      ]);
+      delegatedFd = next.delegatedIpc?.[0]?.fd;
+    } catch (error) {
+      await reportStartupFailure(error, true);
+      return;
+    }
     if (next.executionIntent === "agent-tool") {
       enterAgentExecCgroup(next.executionScopeKey);
     }
@@ -555,10 +585,13 @@ export function runServiceChildGroupAnchor(): void {
       await requestCleanup("parent-lost");
       return;
     }
-    const { stdio, lineageFd, inheritedLineageFds } = commandStdio(start);
-    workerLineageFds = inheritedLineageFds;
+    let lineageFd: number;
     let shutdownOutput: ((fd: number, how: number) => number) | undefined;
     try {
+      const mapping = commandStdio(start);
+      const { stdio, inheritedLineageFds } = mapping;
+      lineageFd = mapping.lineageFd;
+      workerLineageFds = inheritedLineageFds;
       if (process.versions.bun && (process.platform === "darwin" || process.platform === "linux")) {
         // SAFETY: Bun's built-in FFI binds only the POSIX socket shutdown ABI here.
         const ffi = createRequire(import.meta.url)("bun:ffi") as {
@@ -596,10 +629,9 @@ export function runServiceChildGroupAnchor(): void {
       }
       await once(command, "spawn");
       // The payload now owns these inherited descriptors; the anchor must not retain peer copies.
-      closeFds(start.delegatedIpc?.map((endpoint) => endpoint.fd));
+      closeDelegatedFd();
     } catch (error) {
-      closeFds(start.delegatedIpc?.map((endpoint) => endpoint.fd));
-      await reportStartupFailure(error);
+      await reportStartupFailure(error, Boolean(command?.pid));
       return;
     }
     const settleLineage = async (closed: boolean) => {

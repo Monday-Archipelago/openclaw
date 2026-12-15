@@ -41,7 +41,6 @@ import {
   type ServiceChildControlMessage,
   type ServiceChildStart,
 } from "./service-child-protocol.js";
-
 import { validateInheritedDelegatedIpc } from "./service-child-stdio.js";
 
 type AnchorState = "starting" | "active" | "closing" | "closed";
@@ -188,7 +187,10 @@ export function runServiceChildGroupAnchor(): void {
     try {
       closeDelegatedFd();
     } catch (closeError) {
-      error = new AggregateError([error, closeError], "Service child delegated fd retirement failed");
+      error = new AggregateError(
+        [error, closeError],
+        "Service child delegated fd retirement failed",
+      );
       hardKill = true;
     }
     closeInheritedLineage();

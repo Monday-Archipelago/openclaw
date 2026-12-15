@@ -5,11 +5,19 @@ import { finished } from "node:stream/promises";
 import { releaseProcessStdin } from "../release-stdin.js";
 import type { SpawnStdioEntry } from "../spawn-secret-input.js";
 import type { ServiceChildStart } from "./service-child-protocol.js";
-import { reserveDelegatedIpcEntries, reserveStdioEntry, setStdioEntry, validateInheritedDelegatedIpc } from "./service-child-stdio.js";
+import {
+  reserveDelegatedIpcEntries,
+  reserveStdioEntry,
+  setStdioEntry,
+  validateInheritedDelegatedIpc,
+} from "./service-child-stdio.js";
 
 export function commandStdio(start: ServiceChildStart) {
   validateInheritedDelegatedIpc(start.delegatedIpc, [
-    start.controlFd, start.lineageFd, start.secretFd, ...(start.parentLineageFds ?? []),
+    start.controlFd,
+    start.lineageFd,
+    start.secretFd,
+    ...(start.parentLineageFds ?? []),
   ]);
   const stdio: SpawnStdioEntry[] = [
     start.stdinMode === "inherit" ? "inherit" : "pipe",

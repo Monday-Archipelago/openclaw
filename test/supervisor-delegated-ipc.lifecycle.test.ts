@@ -4,6 +4,11 @@ import { createSpawnBrokerHost } from "../src/process/spawn-broker/host.js";
 import { createProcessSupervisor } from "../src/process/supervisor/supervisor.js";
 import type { SpawnInput } from "../src/process/supervisor/types.js";
 
+// These source fixtures exercise transport only, never native custody qualification.
+vi.mock("../src/process/supervisor/delegated-ipc-custody.js", () => ({
+  assertDelegatedNativeCustody: () => {},
+}));
+
 const linuxNode = process.platform === "linux" && !process.versions.bun;
 
 async function withBroker<T>(

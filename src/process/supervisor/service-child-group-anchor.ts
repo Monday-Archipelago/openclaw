@@ -17,7 +17,6 @@ import {
   terminateRetainedProcessGroup,
   type BrokerChildGroupIdentity,
 } from "../spawn-broker/cleanup.js";
-import { serializeBrokerError } from "../spawn-broker/protocol.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS, ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
 import { readServiceChildControl } from "./service-child-control-reader.js";
@@ -41,6 +40,7 @@ import {
   type ServiceChildControlMessage,
   type ServiceChildStart,
 } from "./service-child-protocol.js";
+import { serializeServiceChildStartupError } from "./service-child-startup-error.js";
 import { validateInheritedDelegatedIpc } from "./service-child-stdio.js";
 
 type AnchorState = "starting" | "active" | "closing" | "closed";
@@ -183,27 +183,26 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const reportStartupFailure = async (cause: unknown, hardKill = false) => {
-    let error = toErrorObject(cause, "Service child failed to start");
+    const primary = toErrorObject(cause, "Service child failed to start");
+    const retirementErrors: { delegated?: Error; lineage?: Error } = {};
     try {
       closeDelegatedFd();
     } catch (closeError) {
-      error = new AggregateError(
-        [error, closeError],
-        "Service child delegated fd retirement failed",
-      );
+      retirementErrors.delegated = toErrorObject(closeError, "Delegated fd retirement failed");
       hardKill = true;
     }
     try {
       closeInheritedLineage();
     } catch (closeError) {
-      error = new AggregateError([error, closeError], "Service child lineage retirement failed");
+      retirementErrors.lineage = toErrorObject(closeError, "Lineage fd retirement failed");
       hardKill = true;
     }
+    const errorDetails = serializeServiceChildStartupError(primary, retirementErrors);
     await send({
       type: "startup-error",
       anchorPid: process.pid,
-      error: error.message,
-      errorDetails: serializeBrokerError(error),
+      error: errorDetails.message,
+      errorDetails,
     });
     await Promise.race([startupErrorAcknowledged.promise, retirementReady.promise]);
     if (subreaper) {

@@ -278,7 +278,9 @@ function runServiceChildRelay(): void {
           report({
             type: "relay-error",
             generation: start.generation,
-            error: "delegated IPC relay descriptor retirement failed: " + closeErrors.map(String).join("; "),
+            error:
+              "delegated IPC relay descriptor retirement failed: " +
+              closeErrors.map(String).join("; "),
           });
           forceAnchor();
           return;

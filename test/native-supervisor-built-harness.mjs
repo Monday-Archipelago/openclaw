@@ -69,10 +69,10 @@ try {
   if (delegatedError) throw delegatedError;
   if (!delegatedClosed) throw new Error("host endpoint did not observe close before cancellation");
   run.cancel("manual-cancel");
-  await run.waitForExtinction();
+  const extinctionReceipt = await run.waitForExtinction();
   await closeScope();
   if ([payloadPid, rootPid, grandchildPid].some((pid) => existsSync("/proc/" + pid))) throw new Error("descendant extinction incomplete");
-  console.log(JSON.stringify({ artifact: artifact.name, ownership: "native", payloadPid, rootPid, grandchildPid, delegated, delegatedClosed, socketLink, payloadFdLinks: payloadLinks, rootFdLinks: rootLinks, grandchildFdLinks: grandchildLinks, extinct: true }));
+  console.log(JSON.stringify({ artifact: artifact.name, payloadPid, rootPid, grandchildPid, delegated, delegatedClosed, extinctionReceipt, socketLink, payloadFdLinks: payloadLinks, rootFdLinks: rootLinks, grandchildFdLinks: grandchildLinks, extinct: true }));
 } finally {
   if (run) {
     try {

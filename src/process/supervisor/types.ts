@@ -39,6 +39,7 @@ export type ManagedRun = {
   readonly activity: ProcessRunActivity;
   runId: string;
   pid?: number;
+  memoryRootPid?: number;
   startedAtMs: number;
   stdin?: ManagedRunStdin;
   delegatedIpc?: readonly (ResolvedDelegatedIpcEndpoint & {

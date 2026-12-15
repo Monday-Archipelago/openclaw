@@ -118,3 +118,39 @@ it("rejects delegated malformed endpoints before spawn", async () => {
     }),
   ).rejects.toThrow();
 });
+
+it.skipIf(!linuxNode)("owner scope closure independently settles delegated cleanup", async () => {
+  await withBroker(async (broker) => {
+    const supervisor = createProcessSupervisor();
+    const closeScope = supervisor.acquireScopeCleanup("delegated-owner-loss", {
+      processTree: "required-all",
+    });
+    const run = await runWithSpawnBroker(broker, () =>
+      supervisor.spawn(
+        supervisorInput(
+          [process.execPath, "-e", "setInterval(() => {}, 1000)"],
+          "delegated-owner-loss",
+        ),
+      ),
+    );
+    expect(typeof run.waitForExtinction).toBe("function");
+    await closeScope();
+    await run.waitForExtinction!();
+    if (run.pid !== undefined) expect(() => process.kill(run.pid!, 0)).toThrow();
+  });
+});
+
+it.skipIf(!linuxNode)("nonexistent delegated payload settles startup cleanup", async () => {
+  await withBroker(async (broker) => {
+    const supervisor = createProcessSupervisor();
+    const closeScope = supervisor.acquireScopeCleanup("delegated-start-failure", {
+      processTree: "required-all",
+    });
+    const run = await runWithSpawnBroker(broker, () =>
+      supervisor.spawn(
+        supervisorInput(["/definitely/missing/openclaw-payload"], "delegated-start-failure"),
+      ),
+    );
+    await closeScope();
+  });
+});

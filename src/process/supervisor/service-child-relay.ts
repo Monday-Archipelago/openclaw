@@ -258,12 +258,36 @@ function runServiceChildRelay(): void {
       return;
     }
     anchor.once("spawn", () => {
-      closeSync(start.controlFd!);
-      if (start.lineageFd !== undefined) {
-        closeSync(start.lineageFd);
-      }
-      for (const endpoint of start.delegatedIpc ?? []) {
-        if (endpoint.fd !== undefined) closeSync(endpoint.fd);
+      if (start.delegatedIpc?.length) {
+        // Each of these copies is owned by the relay until this spawn event.
+        // Attempt every distinct close once. Never send start after a failed
+        // transfer: the anchor has not been authorized to launch a payload.
+        const closeErrors: unknown[] = [];
+        for (const fd of new Set([
+          start.controlFd!,
+          ...(start.lineageFd === undefined ? [] : [start.lineageFd]),
+          ...start.delegatedIpc.map((endpoint) => endpoint.fd),
+        ])) {
+          try {
+            closeSync(fd);
+          } catch (error) {
+            closeErrors.push(error);
+          }
+        }
+        if (closeErrors.length > 0) {
+          report({
+            type: "relay-error",
+            generation: start.generation,
+            error: "delegated IPC relay descriptor retirement failed: " + closeErrors.map(String).join("; "),
+          });
+          forceAnchor();
+          return;
+        }
+      } else {
+        closeSync(start.controlFd!);
+        if (start.lineageFd !== undefined) {
+          closeSync(start.lineageFd);
+        }
       }
       if (process.versions.bun) {
         for (const fd of [1, 2]) {

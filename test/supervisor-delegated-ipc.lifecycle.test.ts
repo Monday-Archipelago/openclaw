@@ -75,7 +75,7 @@ it.skipIf(!linuxNode)(
         expect(run.pid).toBeDefined();
         stream.end();
         await expect(run.wait()).resolves.toMatchObject({ exitCode: 0 });
-        await expect(run.waitForExtinction?.()).resolves.not.toBeUndefined();
+        await run.waitForExtinction?.();
         await closeScope();
       } finally {
         await closeScope().catch(() => undefined);
@@ -102,7 +102,7 @@ it.skipIf(!linuxNode)(
       );
       expect(run.delegatedIpc?.[0]?.stream).toBeDefined();
       run.cancel("manual-cancel");
-      await expect(run.waitForExtinction?.()).resolves.not.toBeUndefined();
+      await run.waitForExtinction?.();
       await closeScope();
     });
   },

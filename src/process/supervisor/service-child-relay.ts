@@ -20,7 +20,7 @@ import type {
   ServiceChildRelayRelease,
   ServiceChildStart,
 } from "./service-child-protocol.js";
-import { reserveStdioEntry, setStdioEntry } from "./service-child-stdio.js";
+import { reserveStdioEntry, setStdioEntry, validateInheritedDelegatedIpc } from "./service-child-stdio.js";
 
 declare const WORKER_DEPLOY_BUILD: boolean;
 
@@ -181,6 +181,16 @@ function runServiceChildRelay(): void {
       : resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor");
     const stdio: SpawnStdioEntry[] = ["inherit", "inherit", "inherit"];
     parentLineageFds = start.parentLineageFds ?? [];
+    try {
+      validateInheritedDelegatedIpc(start.delegatedIpc, [
+        start.controlFd, start.lineageFd, start.secretFd, ...parentLineageFds,
+      ]);
+    } catch (error) {
+      report({ type: "relay-error", generation, error: error instanceof Error ? error.message : String(error) });
+      process.exitCode = 1;
+      if (process.connected) process.disconnect?.();
+      return;
+    }
     for (const fd of [start.controlFd, start.lineageFd, ...parentLineageFds, start.secretFd, ...(start.delegatedIpc ?? []).map((endpoint) => endpoint.fd)]) {
       if (fd !== undefined) {
         setStdioEntry(stdio, fd, fd);

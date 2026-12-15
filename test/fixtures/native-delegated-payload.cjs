@@ -1,0 +1,10 @@
+const fs = require("node:fs");
+const { spawn } = require("node:child_process");
+const input = Buffer.alloc(64);
+const count = fs.readSync(9, input, 0, input.length, null);
+fs.writeSync(9, Buffer.concat([Buffer.from("echo:"), input.subarray(0, count)]));
+fs.closeSync(9);
+process.stdout.write("CLOSED");
+const child = spawn(process.execPath, ["-e", "const fs=require('node:fs');process.stdout.write(fs.existsSync('/proc/self/fd/9')?'INHERITED':'ABSENT')"], { stdio: ["ignore", "pipe", "inherit"] });
+child.stdout.pipe(process.stdout);
+setInterval(() => {}, 1000);

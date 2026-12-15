@@ -91,6 +91,7 @@ import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
+import { assertStrictLaunchCapability } from "./bash-tools.exec-strict-launch.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -101,6 +102,18 @@ const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
 export async function processGatewayAllowlist(
   params: ProcessGatewayAllowlistParams,
 ): Promise<ProcessGatewayAllowlistResult> {
+  if (params.strictLaunch) {
+    assertStrictLaunchCapability(params.strictLaunch);
+    if (
+      params.bypassHostApprovalFloors === true ||
+      params.pty ||
+      params.durable ||
+      params.strictLaunch.descriptor.placement !== "gateway-local" ||
+      params.strictLaunch.descriptor.lifetime !== "foreground-required-all"
+    ) {
+      return { deniedResult: createGatewayExecDenial(params)("unsupported strict launch placement") };
+    }
+  }
   const deny = createGatewayExecDenial(params);
   const { approvals, hostSecurity, hostAsk, askFallback } = await resolveExecHostApprovalContext({
     agentId: params.agentId,
@@ -327,6 +340,7 @@ export async function processGatewayAllowlist(
           policyAuthorization && durableApprovalRequirement === "exact-command",
         requireDurableAllowlistApproval:
           policyAuthorization && durableApprovalRequirement === "segment-allowlist",
+        ...(params.strictLaunch ? { strictLaunch: params.strictLaunch.descriptor } : {}),
       },
       ...(options.allowAlwaysDecision ? { allowAlwaysDecision: options.allowAlwaysDecision } : {}),
     });
@@ -435,6 +449,9 @@ export async function processGatewayAllowlist(
     !requiresInlineEvalApproval &&
     !requiresHeredocApproval;
   if (cronStandingGrantEligible) {
+    if (params.strictLaunch) {
+      return deny("legacy standing grants cannot authorize strict launches");
+    }
     let consumeGrant: Awaited<ReturnType<typeof prepareCronStandingGrantConsumption>>;
     try {
       consumeGrant = await prepareCronStandingGrantConsumption(params, cronExecutionSource, {
@@ -744,6 +761,7 @@ export async function processGatewayAllowlist(
         approvalReviewerDeviceIds: params.approvalReviewerDeviceId
           ? [params.approvalReviewerDeviceId]
           : undefined,
+        ...(params.strictLaunch ? { strictLaunch: params.strictLaunch.descriptor } : {}),
         resolvedPath: await resolveApprovalAuditTrustPath(
           allowlistEval.segments[0]?.resolution ?? null,
           params.workdir,

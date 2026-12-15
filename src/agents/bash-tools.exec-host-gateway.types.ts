@@ -8,8 +8,10 @@ import type {
   ExecApprovalFollowupFactory,
 } from "./bash-tools.exec-types.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import type { StrictLaunchCapability } from "./bash-tools.exec-strict-launch.js";
 
 export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
+  strictLaunch?: StrictLaunchCapability;
   workdir: string;
   title?: string;
   legacyScratchRequestedEnv?: Record<string, string>;

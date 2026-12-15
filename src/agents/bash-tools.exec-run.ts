@@ -212,6 +212,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       };
       let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
+      if (defaults?.strictLaunch && host !== "gateway") {
+        throw new Error("strict launch supports gateway-local placement only");
+      }
       const allowBackground = backgroundAvailable && params.awaitResults !== true;
       const explicitDetachedBackground =
         params.background === true && host !== "node" && processToolAvailable;
@@ -473,6 +476,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           warnings,
           notifySessionKey,
           trustedSafeBinDirs,
+          strictLaunch: defaults?.strictLaunch,
         });
 
         if (host === "node") {

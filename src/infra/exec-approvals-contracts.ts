@@ -1,6 +1,7 @@
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { ExecAsk, ExecSecurity } from "./exec-approvals-core.js";
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
+import type { StrictLaunchDescriptor } from "../agents/bash-tools.exec-strict-launch.js";
 
 export type ExecApprovalsDefaultOverrides = {
   security?: ExecSecurity;
@@ -31,6 +32,8 @@ export type ExecApprovalUsageAuthorization = {
   requireAutoAllowSkills?: boolean;
   requireExactCommandApproval?: boolean;
   requireDurableAllowlistApproval?: boolean;
+  /** Trusted host-owned snapshot; never accepted from serialized approval input. */
+  strictLaunch?: StrictLaunchDescriptor;
 };
 
 export type ExecAuthorizationCommitInput = {

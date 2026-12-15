@@ -21,10 +21,13 @@ import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import type { ExecReviewerConfig } from "./exec-auto-reviewer.js";
 import type { PreparedGitHubToolEnvironment } from "./github-tool-identity.types.js";
 import type { SpillOwner } from "./sessions/tools/private-temp-file.js";
+import type { StrictLaunchCapability } from "./bash-tools.exec-strict-launch.js";
 
 export type DurableExecOptions = { notifyOnExit: boolean; notifyOnExitEmptySuccess: boolean };
 
 export type ExecToolDefaults = ExecToolRoutingDefaults & {
+  /** Internal producer output; never populated from public tool arguments. */
+  strictLaunch?: StrictLaunchCapability;
   spillOwner?: SpillOwner;
   participation?: boolean;
   admitShellCall?: (callId: string) => Promise<ShellCallReceipt>;
@@ -95,6 +98,7 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
 };
 
 export type ExecHostCommandParams = {
+  strictLaunch?: StrictLaunchCapability;
   admitShellDispatch?: () => Promise<RecordDeferredShellOutcome | undefined>;
   spillOwner?: SpillOwner;
   approvalTransport?: ExecApprovalTransport;

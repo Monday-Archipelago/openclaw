@@ -18,6 +18,7 @@ import { markToolDecisionRecorded } from "./agent-tools.before-tool-call.decisio
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
+import type { StrictLaunchDescriptor } from "./bash-tools.exec-strict-launch.js";
 
 const APPROVAL_REQUEST_TIMEOUT_MS = DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000;
 
@@ -54,6 +55,7 @@ type RequestExecApprovalDecisionParams = {
   requireDeliveryRoute?: boolean;
   suppressDelivery?: boolean;
   deliverToApprovalClientsOnly?: boolean;
+  strictLaunch?: StrictLaunchDescriptor;
 };
 
 type ExecApprovalRequestToolParams = RequestExecApprovalDecisionParams & {

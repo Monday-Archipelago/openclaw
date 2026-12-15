@@ -40,7 +40,7 @@ function supervisorInput(argv: string[], scopeKey: string): SpawnInput {
 }
 
 it.skipIf(!linuxNode)(
-  "supervisor caller receives endpoint and payload EOF while anchor remains alive",
+  "supervisor caller receives endpoint and joins payload EOF cleanup",
   async () => {
     await withBroker(async (broker) => {
       const supervisor = createProcessSupervisor();
@@ -155,3 +155,27 @@ it.skipIf(!linuxNode)("nonexistent delegated payload settles startup cleanup", a
     await closeScope();
   });
 });
+
+it.skipIf(!linuxNode)(
+  "rejects fd bound in valid service placement before payload launch",
+  async () => {
+    await withBroker(async (broker) => {
+      const supervisor = createProcessSupervisor();
+      const closeScope = supervisor.acquireScopeCleanup("delegated-fd-bound", {
+        processTree: "required-all",
+      });
+      await expect(
+        runWithSpawnBroker(broker, () =>
+          supervisor.spawn({
+            mode: "child",
+            argv: [process.execPath, "-e", ""],
+            scopeKey: "delegated-fd-bound",
+            stdinMode: "pipe-closed",
+            delegatedIpc: [{ role: "delegated", direction: "duplex", fd: 32 }],
+          }),
+        ),
+      ).rejects.toThrow("safe file descriptor");
+      await closeScope();
+    });
+  },
+);

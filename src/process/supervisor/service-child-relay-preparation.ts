@@ -8,6 +8,7 @@ import type { SpawnInitiation } from "../spawn-initiation.js";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "../spawn-secret-input.js";
 import { createManagedChildStdin } from "./adapters/child-stdin.js";
 import { toStringEnv } from "./adapters/env.js";
+import { assertDelegatedNativeCustody } from "./delegated-ipc-custody.js";
 import {
   getInheritedNativeProcessOwner,
   getInheritedProcessLineageFds,
@@ -182,6 +183,12 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
     (!params.ownedWorker || params.nativeProcessOwnerSupported === true);
   const useLinuxSubreaper = process.platform === "linux" && useNativeProcessOwner;
   const retainNativeCustody = useLinuxSubreaper && params.retainNativeCustody === true;
+  if (params.delegatedIpc?.length) {
+    if (process.platform !== "linux" || Boolean(process.versions.bun)) {
+      throw new Error("Delegated IPC requires the Linux Node service-child transport");
+    }
+    assertDelegatedNativeCustody(retainNativeCustody);
+  }
   if (!useLinuxSubreaper) {
     assertProcessGroupControl();
   }
@@ -218,12 +225,6 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
     const parentLineageFds = useWindowsJobAnchor
       ? []
       : getInheritedProcessLineageFds().map((fd) => reserveStdioEntry(stdio, fd));
-    if (
-      params.delegatedIpc?.length &&
-      (process.platform !== "linux" || Boolean(process.versions.bun))
-    ) {
-      throw new Error("Delegated IPC requires the Linux Node service-child transport");
-    }
     const delegatedIpc = reserveDelegatedIpcEntries(stdio, params.delegatedIpc);
     reserveStdioEntry(stdio, "ipc");
     return {

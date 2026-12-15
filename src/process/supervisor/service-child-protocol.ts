@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import type { NodeWorkerCleanupBinding } from "../../node-host/node-worker-launch-receipt.js";
 import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
-import type { BrokerError } from "../spawn-broker/protocol.js";
+import type { ServiceChildStartupErrorDetails } from "./service-child-startup-error.js";
 import type { ReleasedProcess, ResolvedDelegatedIpcEndpoint } from "./types.js";
 
 export type ServiceChildStart = {
@@ -92,7 +92,7 @@ export type ServiceChildAnchorPayload =
   | {
       type: "startup-error";
       error: string;
-      errorDetails?: BrokerError;
+      errorDetails?: ServiceChildStartupErrorDetails;
       anchorPid?: number;
     };
 

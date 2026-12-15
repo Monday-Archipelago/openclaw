@@ -75,7 +75,7 @@ it.skipIf(!linuxNode)(
         expect(run.pid).toBeDefined();
         stream.end();
         await expect(run.wait()).resolves.toMatchObject({ exitCode: 0 });
-        await run.waitForExtinction?.();
+        await run.waitForExtinction!();
         await closeScope();
       } finally {
         await closeScope().catch(() => undefined);
@@ -85,7 +85,7 @@ it.skipIf(!linuxNode)(
 );
 
 it.skipIf(!linuxNode)(
-  "supervisor cancellation and owner loss settle cleanup without survivors",
+  "manual supervisor cancellation settles cleanup without survivors",
   async () => {
     await withBroker(async (broker) => {
       const supervisor = createProcessSupervisor();
@@ -102,7 +102,7 @@ it.skipIf(!linuxNode)(
       );
       expect(run.delegatedIpc?.[0]?.stream).toBeDefined();
       run.cancel("manual-cancel");
-      await run.waitForExtinction?.();
+      await run.waitForExtinction!();
       await closeScope();
     });
   },

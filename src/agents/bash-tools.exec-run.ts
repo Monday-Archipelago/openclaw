@@ -219,6 +219,14 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       const explicitDetachedBackground =
         params.background === true && host !== "node" && processToolAvailable;
       const launchesBackground = allowBackground || explicitDetachedBackground;
+      const elevatedMode = resolveExecElevatedMode(defaults, params.elevated);
+      const elevatedRequested = elevatedMode !== "off";
+      if (
+        defaults?.strictLaunch &&
+        (elevatedRequested || params.background === true || typeof params.yieldMs === "number")
+      ) {
+        throw new Error("strict launch requires foreground, non-elevated, non-detached execution");
+      }
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
@@ -246,8 +254,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
             )
         : null;
       const elevatedDefaults = defaults?.elevated;
-      const elevatedMode = resolveExecElevatedMode(defaults, params.elevated);
-      const elevatedRequested = elevatedMode !== "off";
       if (elevatedRequested && (!elevatedDefaults?.enabled || !elevatedDefaults.allowed)) {
         const runtime = defaults?.sandbox ? "sandboxed" : "direct";
         const contextParts: string[] = [];

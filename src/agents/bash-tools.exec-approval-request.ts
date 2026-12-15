@@ -3,6 +3,7 @@ import {
   resolveExpiresAtMsFromDurationMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString as parseString } from "@openclaw/normalization-core/string-coerce";
+import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { isUnsupportedShellWrapperArgv } from "../infra/command-explainer/format.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
@@ -13,14 +14,16 @@ import type {
   ExecSecurity,
   SystemRunApprovalPlan,
 } from "../infra/exec-approvals.js";
-import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { markToolDecisionRecorded } from "./agent-tools.before-tool-call.decision.js";
+import {
+  strictLaunchWireSummary,
+  strictLaunchWireSummaryDigest,
+  type StrictLaunchDescriptor,
+} from "./bash-tools.exec-strict-launch.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
-import type { StrictLaunchDescriptor } from "./bash-tools.exec-strict-launch.js";
-import { createHash } from "node:crypto";
 
 const APPROVAL_REQUEST_TIMEOUT_MS = DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000;
 
@@ -63,13 +66,7 @@ type RequestExecApprovalDecisionParams = {
 };
 
 function strictLaunchSummary(descriptor: StrictLaunchDescriptor) {
-  const { env: _env, ...safeDescriptor } = descriptor;
-  return {
-    ...safeDescriptor,
-    envDigest: createHash("sha256")
-      .update(JSON.stringify(Object.entries(descriptor.env).toSorted()))
-      .digest("hex"),
-  };
+  return strictLaunchWireSummary(descriptor);
 }
 
 type ExecApprovalRequestToolParams = Omit<RequestExecApprovalDecisionParams, "strictLaunch"> & {
@@ -126,10 +123,28 @@ async function registerExecApprovalRequest(
   const id = parseString(registrationResult?.id) ?? params.id;
   const expiresAtMs =
     asDateTimestampMs(registrationResult?.expiresAtMs) ?? resolveDefaultExecApprovalExpiresAtMs();
-  if (decision.present) {
-    return { id, expiresAtMs, finalDecision: decision.value };
+  const strictLaunchBinding = registrationResult?.strictLaunchBinding;
+  if (
+    params.strictLaunch &&
+    (!strictLaunchBinding ||
+      strictLaunchBinding.summaryDigest !== strictLaunchWireSummaryDigest(params.strictLaunch) ||
+      typeof strictLaunchBinding.attemptId !== "string" ||
+      !strictLaunchBinding.attemptId)
+  ) {
+    throw new Error("Exec approval registration returned no matching strict launch authority");
   }
-  return { id, expiresAtMs };
+  const binding = params.strictLaunch
+    ? { summaryDigest: strictLaunchBinding.summaryDigest, attemptId: strictLaunchBinding.attemptId }
+    : undefined;
+  if (decision.present) {
+    return {
+      id,
+      expiresAtMs,
+      finalDecision: decision.value,
+      ...(binding ? { strictLaunchBinding: binding } : {}),
+    };
+  }
+  return { id, expiresAtMs, ...(binding ? { strictLaunchBinding: binding } : {}) };
 }
 
 export async function resolveRegisteredExecApprovalDecision(params: {

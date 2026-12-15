@@ -1,4 +1,8 @@
 import {
+  strictLaunchWireSummary,
+  strictLaunchWireSummaryDigest,
+} from "../agents/bash-tools.exec-strict-launch.js";
+import {
   applyAllowAlwaysDecision,
   buildAllowlistEntryMatchKey,
   createExecApprovalPolicySnapshot,
@@ -46,6 +50,7 @@ export function assertCurrentUsageAuthorization(params: {
     const receipt = params.authorization.strictLaunchApproval;
     const receiptValid =
       receipt &&
+      receipt.summaryDigest === strictLaunchWireSummaryDigest(strictLaunchWireSummary(strict)) &&
       (receipt.decision === "allow-once" || receipt.decision === "current-policy") &&
       receipt.sessionId === strict.sessionId &&
       receipt.sessionKey === strict.sessionKey &&

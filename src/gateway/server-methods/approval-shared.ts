@@ -5,6 +5,7 @@ import type {
   PluginApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { strictLaunchWireSummaryDigest } from "../../agents/bash-tools.exec-strict-launch.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasApprovalTurnSourceRoute } from "../../infra/approval-turn-source.js";
@@ -262,6 +263,31 @@ export async function handleApprovalWaitDecision<TPayload>(params: {
   }
   const recordedDecision = await decisionPromise;
   params.authority?.assertCurrent();
+  const strictLaunch =
+    "strictLaunch" in snapshot.request ? snapshot.request.strictLaunch : undefined;
+  if (strictLaunch && recordedDecision !== "allow-once") {
+    params.respond(
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        "strict launch approval requires an allow-once decision",
+      ),
+    );
+    return;
+  }
+  if (strictLaunch) {
+    const consumed = await params.manager.consumeAllowOnce(id, `strict-launch:${id}`);
+    params.authority?.assertCurrent();
+    if (!consumed) {
+      params.respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, "strict launch approval was already consumed"),
+      );
+      return;
+    }
+  }
   const terminalSnapshot = (await params.manager.getSnapshot(id, params.authority)) ?? snapshot;
   params.authority?.assertCurrent();
   if (!visible(terminalSnapshot)) {
@@ -435,6 +461,17 @@ export async function handlePendingApprovalRequest<
         return;
       }
     } else if (params.twoPhase) {
+      const strictLaunch =
+        "strictLaunch" in params.record.request ? params.record.request.strictLaunch : undefined;
+      const strictLaunchBinding = strictLaunch
+        ? {
+            summaryDigest: strictLaunchWireSummaryDigest(strictLaunch),
+            attemptId:
+              ("toolCallId" in params.record.request && params.record.request.toolCallId) ||
+              ("runId" in params.record.request && params.record.request.runId) ||
+              "strict-attempt",
+          }
+        : undefined;
       params.respond(
         true,
         {
@@ -443,6 +480,7 @@ export async function handlePendingApprovalRequest<
           deliveryRoute,
           createdAtMs: params.record.createdAtMs,
           expiresAtMs: params.record.expiresAtMs,
+          ...(strictLaunchBinding ? { strictLaunchBinding } : {}),
         },
         undefined,
       );

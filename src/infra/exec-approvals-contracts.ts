@@ -1,7 +1,7 @@
+import type { StrictLaunchDescriptor } from "../agents/bash-tools.exec-strict-launch.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { ExecAsk, ExecSecurity } from "./exec-approvals-core.js";
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
-import type { StrictLaunchDescriptor } from "../agents/bash-tools.exec-strict-launch.js";
 
 export type ExecApprovalsDefaultOverrides = {
   security?: ExecSecurity;
@@ -36,6 +36,7 @@ export type ExecApprovalUsageAuthorization = {
   strictLaunch?: StrictLaunchDescriptor;
   strictLaunchApproval?: {
     approvalId: string;
+    summaryDigest: string;
     decision: "allow-once" | "current-policy";
     attemptId: string;
     sessionId: string;

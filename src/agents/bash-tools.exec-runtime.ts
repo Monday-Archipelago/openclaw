@@ -70,10 +70,6 @@ import {
 } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
-import type { DurableExecOptions } from "./bash-tools.exec-types.js";
-import type { BashSandboxConfig } from "./bash-tools.shared.js";
-import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
-import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import {
   assertStrictLaunchCapability,
   assertStrictLaunchInputs,
@@ -81,6 +77,10 @@ import {
   consumeStrictLaunchCapability,
   type StrictLaunchCapability,
 } from "./bash-tools.exec-strict-launch.js";
+import type { DurableExecOptions } from "./bash-tools.exec-types.js";
+import type { BashSandboxConfig } from "./bash-tools.shared.js";
+import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -120,6 +120,7 @@ export type ExecProcessHandle = {
   session: ProcessSession;
   startedAt: number;
   pid?: number;
+  delegatedIpc?: ManagedRun["delegatedIpc"];
   promise: Promise<ExecProcessOutcome>;
   kill: () => void;
   disableUpdates: () => void;
@@ -291,7 +292,7 @@ export async function runExecProcess({
   const resolveNotificationContext = resolveGatewayContext ?? (() => gatewayContext);
   const shellRuntimeEnv: Record<string, string> = {
     ...opts.env,
-    OPENCLAW_SHELL: "exec",
+    ...(opts.strictLaunch ? {} : { OPENCLAW_SHELL: "exec" }),
   };
 
   const session: ProcessSession = createProcessSession(
@@ -557,7 +558,24 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv });
+    if (opts.strictLaunch) {
+      // A trusted strict descriptor is already the final child specification.
+      // Passing it through shell-carrier preparation would add OPENCLAW_EXEC_SCRIPT
+      // and replace the exact argv with a shell wrapper before binding validation.
+      assertStrictLaunchInputs(opts.strictLaunch, {
+        command: opts.command,
+        cwd: opts.workdir,
+        env: shellRuntimeEnv,
+      });
+      return {
+        mode: "child" as const,
+        argv: [...opts.strictLaunch.descriptor.argv],
+        env: { ...opts.strictLaunch.descriptor.env },
+        cwd: opts.strictLaunch.descriptor.cwd,
+        stdinMode: "pipe-closed" as const,
+      };
+    }
+    return await prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv });
   };
 
   let durable: DurableExecOptions | undefined;
@@ -673,19 +691,27 @@ export async function runExecProcess({
     let spawnSpec = await prepareSpawnSpec();
     if (opts.strictLaunch) {
       assertStrictLaunchCapability(opts.strictLaunch);
-      assertStrictLaunchInputs(opts.strictLaunch, {
-        command: opts.command,
-        cwd: opts.workdir,
-        env: opts.env,
-      });
       if (opts.sandbox || opts.usePty || opts.durable || spawnSpec.mode !== "child") {
         throw new Error("strict launch supports only a local foreground child");
       }
+      if (opts.scopeKey !== opts.strictLaunch.descriptor.ownerScope) {
+        throw new Error("strict launch owner scope does not match the process scope");
+      }
+      if (Date.now() >= opts.strictLaunch.descriptor.deadlineAtMs) {
+        throw new Error("strict launch deadline expired before initiation");
+      }
+      const actualCwd = spawnSpec.cwd ?? opts.workdir;
+      const actualEnv = { ...spawnSpec.env } as Record<string, string>;
+      assertStrictLaunchInputs(opts.strictLaunch, {
+        command: opts.command,
+        cwd: actualCwd,
+        env: actualEnv,
+      });
       const strictSpawnSpec: Extract<SpawnInput, { mode: "child" }> = {
         mode: "child",
-        argv: [...opts.strictLaunch.descriptor.argv],
-        env: { ...opts.strictLaunch.descriptor.env } as NodeJS.ProcessEnv,
-        cwd: opts.strictLaunch.descriptor.cwd,
+        argv: [...spawnSpec.argv],
+        env: actualEnv as NodeJS.ProcessEnv,
+        cwd: actualCwd,
         stdinMode: "pipe-closed" as const,
       };
       spawnSpec = strictSpawnSpec;
@@ -695,22 +721,29 @@ export async function runExecProcess({
         cwd: strictSpawnSpec.cwd ?? opts.workdir,
         env: strictSpawnSpec.env as Record<string, string>,
       });
-      consumeStrictLaunchCapability(opts.strictLaunch);
-      releaseStrictScope = supervisor.acquireScopeCleanup(opts.strictLaunch.descriptor.ownerScope, {
-        processTree: "required-all",
-      });
     }
     usingPty = spawnSpec.mode === "pty";
-    const spawnBase = {
+    let launchTimeoutMs = opts.strictLaunch
+      ? Math.min(
+          timeoutMs ?? Number.POSITIVE_INFINITY,
+          opts.strictLaunch.descriptor.deadlineAtMs - Date.now(),
+        )
+      : timeoutMs;
+    if (opts.strictLaunch && (!Number.isFinite(launchTimeoutMs) || launchTimeoutMs <= 0)) {
+      throw new Error("strict launch deadline expired before spawn");
+    }
+    let spawnBase = {
       executionIntent: "agent-tool" as const,
-      executionScopeKey: opts.sessionKey ?? opts.scopeKey,
+      executionScopeKey: opts.strictLaunch
+        ? opts.strictLaunch.descriptor.ownerScope
+        : (opts.sessionKey ?? opts.scopeKey),
       runId: sessionId,
       ...(opts.sandbox ? { cleanupOwnership: "external" as const, exactEnv: true as const } : {}),
-      scopeKey: opts.scopeKey,
+      scopeKey: opts.strictLaunch ? opts.strictLaunch.descriptor.ownerScope : opts.scopeKey,
       cwd: spawnSpec.cwd ?? opts.workdir,
       env: spawnSpec.env,
       ...(opts.strictLaunch ? { exactEnv: true as const } : {}),
-      timeoutMs,
+      timeoutMs: launchTimeoutMs,
       workerMemoryBoundary: opts.workerMemoryBoundary,
       captureOutput: false,
       onStdout: handleOutput("stdout", sanitizeStdout),
@@ -718,6 +751,38 @@ export async function runExecProcess({
     };
     startupSignal?.throwIfAborted();
     await launchLifecycle.prepare(beforeSpawn);
+    if (opts.strictLaunch) {
+      assertStrictLaunchCapability(opts.strictLaunch);
+      startupSignal?.throwIfAborted();
+      if (opts.scopeKey !== opts.strictLaunch.descriptor.ownerScope) {
+        throw new Error("strict launch owner scope changed before spawn");
+      }
+      const actualCwd = spawnSpec.cwd ?? opts.workdir;
+      const actualEnv = { ...spawnSpec.env } as Record<string, string>;
+      assertStrictLaunchInputs(opts.strictLaunch, {
+        command: opts.command,
+        cwd: actualCwd,
+        env: actualEnv,
+      });
+      assertStrictLaunchMatches(opts.strictLaunch, {
+        ...opts.strictLaunch.descriptor,
+        argv: [...spawnSpec.argv],
+        cwd: actualCwd,
+        env: actualEnv,
+      });
+      launchTimeoutMs = Math.min(
+        timeoutMs ?? Number.POSITIVE_INFINITY,
+        opts.strictLaunch.descriptor.deadlineAtMs - Date.now(),
+      );
+      if (!Number.isFinite(launchTimeoutMs) || launchTimeoutMs <= 0) {
+        throw new Error("strict launch deadline expired after preparation");
+      }
+      spawnBase = { ...spawnBase, timeoutMs: launchTimeoutMs };
+      consumeStrictLaunchCapability(opts.strictLaunch);
+      releaseStrictScope = supervisor.acquireScopeCleanup(opts.strictLaunch.descriptor.ownerScope, {
+        processTree: "required-all",
+      });
+    }
     if (spawnSpec.mode === "pty") {
       try {
         managedRun = await spawn({
@@ -833,6 +898,7 @@ export async function runExecProcess({
     session,
     startedAt,
     pid: session.pid ?? undefined,
+    ...(managedRun?.delegatedIpc ? { delegatedIpc: managedRun.delegatedIpc } : {}),
     promise,
     kill: () => managedRun?.cancel("manual-cancel"),
     disableUpdates: () => {

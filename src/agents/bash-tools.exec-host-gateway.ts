@@ -89,9 +89,6 @@ import {
 } from "./bash-tools.exec-host-shared.js";
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
 import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
-import { abortable } from "./embedded-agent-runner/run/abortable.js";
-import { resolveExecLifetime } from "./exec-tool-timeout.js";
-import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
 import {
   assertStrictLaunchCapability,
   assertStrictLaunchApproval,
@@ -99,6 +96,9 @@ import {
   assertStrictLaunchInputs,
   assertStrictLaunchMatches,
 } from "./bash-tools.exec-strict-launch.js";
+import { abortable } from "./embedded-agent-runner/run/abortable.js";
+import { resolveExecLifetime } from "./exec-tool-timeout.js";
+import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -355,6 +355,11 @@ export async function processGatewayAllowlist(
     });
     const delayedAuthorization =
       options.source === "explicit-approval" || options.source === "auto-review";
+    // Strict launch is a one-shot operation. Never let an explicit approval's
+    // allow-always decision create a reusable shell grant for this authority.
+    const strictAllowAlwaysDecision = params.strictLaunch
+      ? ONE_SHOT_ALLOW_ALWAYS
+      : options.allowAlwaysDecision;
     assertCommittedAuthorization = await commitExecAuthorizationLocked({
       agentId: params.agentId,
       matches: allowlistMatches,
@@ -378,6 +383,7 @@ export async function processGatewayAllowlist(
           ? {
               strictLaunchApproval: {
                 approvalId: committedApprovalId ?? "",
+                summaryDigest: strictLaunchRegistration?.strictLaunchBinding?.summaryDigest ?? "",
                 decision:
                   options.source === "explicit-approval"
                     ? ("allow-once" as const)
@@ -391,7 +397,7 @@ export async function processGatewayAllowlist(
             }
           : {}),
       },
-      ...(options.allowAlwaysDecision ? { allowAlwaysDecision: options.allowAlwaysDecision } : {}),
+      ...(strictAllowAlwaysDecision ? { allowAlwaysDecision: strictAllowAlwaysDecision } : {}),
     });
   };
   const hasHeredocSegment = allowlistEval.segments.some((segment) =>
@@ -788,8 +794,11 @@ export async function processGatewayAllowlist(
     }
 
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
+    let strictLaunchRegistration:
+      | Awaited<ReturnType<typeof registerExecApprovalRequestForHostOrThrow>>
+      | undefined;
     const registerGatewayApproval = async (approvalId: string) =>
-      await registerExecApprovalRequestForHostOrThrow({
+      (strictLaunchRegistration = await registerExecApprovalRequestForHostOrThrow({
         approvalTransport: params.approvalTransport,
         approvalId,
         command: params.command,
@@ -816,7 +825,7 @@ export async function processGatewayAllowlist(
           params.workdir,
         ),
         ...buildExecApprovalTurnSourceContext(params),
-      });
+      }));
     const approvalRoute = await createExecApprovalRequestRoute({
       warnings: params.warnings,
       approvalRunningNoticeMs: params.approvalRunningNoticeMs,
@@ -843,6 +852,13 @@ export async function processGatewayAllowlist(
       unavailableReason,
     } = approvalRoute;
     if (params.strictLaunch) {
+      const expectedAttemptId = params.toolCallId ?? params.runId ?? "strict-attempt";
+      if (
+        !strictLaunchRegistration?.strictLaunchBinding ||
+        strictLaunchRegistration.strictLaunchBinding.attemptId !== expectedAttemptId
+      ) {
+        return deny("strict launch approval authority is missing or mismatched", approvalId);
+      }
       bindStrictLaunchApproval(params.strictLaunch, approvalId);
     }
     committedApprovalId = approvalId;
@@ -1076,154 +1092,156 @@ export async function processGatewayAllowlist(
         ? await beginGatewayRootWorkAdmissionWhenOpen("exec-host:strict-approval", params.signal)
         : undefined;
       try {
-      const approvalDecision = await (strictCustody
-        ? strictCustody.run(() => resolveApprovalForExecution(sendApprovalRequestFailedFollowup))
-        : resolveApprovalForExecution(sendApprovalRequestFailedFollowup));
-      if (approvalDecision.requestFailed || approvalDecision.runAborted || params.signal?.aborted) {
-        return;
-      }
+        const approvalDecision = await (strictCustody
+          ? strictCustody.run(() => resolveApprovalForExecution(sendApprovalRequestFailedFollowup))
+          : resolveApprovalForExecution(sendApprovalRequestFailedFollowup));
+        if (
+          approvalDecision.requestFailed ||
+          approvalDecision.runAborted ||
+          params.signal?.aborted
+        ) {
+          return;
+        }
 
-      if (approvalDecision.deniedReason) {
-        await sendDeniedFollowup(approvalDecision.deniedReason);
-        return;
-      }
+        if (approvalDecision.deniedReason) {
+          await sendDeniedFollowup(approvalDecision.deniedReason);
+          return;
+        }
 
-      let admitted:
-        | { status: "started"; run: Awaited<ReturnType<typeof runExecProcess>> }
-        | { status: "approval-state-write-failed" }
-        | { status: "operand-drift"; message: string }
-        | { status: "run-aborted" }
-        | { status: "spawn-failed" };
-      try {
-        admitted = await runWithGatewayIndependentRootWorkAdmission(async () => {
-          if (params.signal?.aborted) {
-            return { status: "run-aborted" as const };
-          }
-          try {
-            await commitApprovalDecision(approvalDecision);
-          } catch {
-            return { status: "approval-state-write-failed" as const };
-          }
-          if (params.signal?.aborted) {
-            return { status: "run-aborted" as const };
-          }
-
-          const bindingDenied = await resolveApprovalDrift();
-          if (bindingDenied) {
-            return {
-              status: "operand-drift" as const,
-              message: bindingDenied,
-            };
-          }
-          let run: Awaited<ReturnType<typeof runExecProcess>>;
-          let finalBindingDenied: string | undefined;
-          const finalBindingDeniedError = new Error("gateway approval changed before spawn");
-          try {
-            gatewayInvocationStarted = true;
-            run = await runExecProcess({
-              approvalTransport: params.approvalTransport,
-              spillOwner: params.spillOwner,
-              command: params.command,
-              title: params.title,
-              execCommand: approvalDecision.execCommandOverride,
-              workdir: params.workdir,
-              env: params.env,
-              secretEgressBindings: params.secretEgressBindings,
-              durable: params.durable,
-              sessionId: params.sessionId,
-              githubProfileDir: params.githubProfileDir,
-              pathPrepend: params.pathPrepend,
-              sandbox: undefined,
-              containerWorkdir: null,
-              usePty: params.pty,
-              warnings: params.warnings,
-              maxOutput: params.maxOutput,
-              pendingMaxOutput: params.pendingMaxOutput,
-              cleanupMs: params.cleanupMs,
-              notifyOnExit: false,
-              notifyOnExitEmptySuccess: false,
-              scopeKey: params.scopeKey,
-              sessionKey: params.notifySessionKey ?? params.sessionKey,
-              agentId: params.agentId,
-              timeoutSec: lifetime.killAfterSec,
-              strictLaunch: params.strictLaunch,
-              startupSignal: params.signal,
-              assertCurrent,
-              beforeSpawn: async () => {
-                finalBindingDenied = await resolveApprovalDrift();
-                if (finalBindingDenied) {
-                  throw finalBindingDeniedError;
-                }
-                return undefined;
-              },
-            });
-          } catch (error) {
+        let admitted:
+          | { status: "started"; run: Awaited<ReturnType<typeof runExecProcess>> }
+          | { status: "approval-state-write-failed" }
+          | { status: "operand-drift"; message: string }
+          | { status: "run-aborted" }
+          | { status: "spawn-failed" };
+        try {
+          admitted = await runWithGatewayIndependentRootWorkAdmission(async () => {
             if (params.signal?.aborted) {
               return { status: "run-aborted" as const };
             }
-            if (error === finalBindingDeniedError && finalBindingDenied) {
-              return { status: "operand-drift" as const, message: finalBindingDenied };
+            try {
+              await commitApprovalDecision(approvalDecision);
+            } catch {
+              return { status: "approval-state-write-failed" as const };
             }
-            return { status: "spawn-failed" as const };
-          }
+            if (params.signal?.aborted) {
+              return { status: "run-aborted" as const };
+            }
 
-          if (!params.strictLaunch) {
-            markBackgrounded(run.session);
+            const bindingDenied = await resolveApprovalDrift();
+            if (bindingDenied) {
+              return {
+                status: "operand-drift" as const,
+                message: bindingDenied,
+              };
+            }
+            let run: Awaited<ReturnType<typeof runExecProcess>>;
+            let finalBindingDenied: string | undefined;
+            const finalBindingDeniedError = new Error("gateway approval changed before spawn");
+            try {
+              gatewayInvocationStarted = true;
+              run = await runExecProcess({
+                approvalTransport: params.approvalTransport,
+                spillOwner: params.spillOwner,
+                command: params.command,
+                title: params.title,
+                execCommand: approvalDecision.execCommandOverride,
+                workdir: params.workdir,
+                env: params.env,
+                secretEgressBindings: params.secretEgressBindings,
+                durable: params.durable,
+                sessionId: params.sessionId,
+                githubProfileDir: params.githubProfileDir,
+                pathPrepend: params.pathPrepend,
+                sandbox: undefined,
+                containerWorkdir: null,
+                usePty: params.pty,
+                warnings: params.warnings,
+                maxOutput: params.maxOutput,
+                pendingMaxOutput: params.pendingMaxOutput,
+                cleanupMs: params.cleanupMs,
+                notifyOnExit: false,
+                notifyOnExitEmptySuccess: false,
+                scopeKey: params.scopeKey,
+                sessionKey: params.notifySessionKey ?? params.sessionKey,
+                agentId: params.agentId,
+                timeoutSec: lifetime.killAfterSec,
+                strictLaunch: params.strictLaunch,
+                startupSignal: params.signal,
+                assertCurrent,
+                beforeSpawn: async () => {
+                  finalBindingDenied = await resolveApprovalDrift();
+                  if (finalBindingDenied) {
+                    throw finalBindingDeniedError;
+                  }
+                  return undefined;
+                },
+              });
+            } catch (error) {
+              if (params.signal?.aborted) {
+                return { status: "run-aborted" as const };
+              }
+              if (error === finalBindingDeniedError && finalBindingDenied) {
+                return { status: "operand-drift" as const, message: finalBindingDenied };
+              }
+              return { status: "spawn-failed" as const };
+            }
+
+            if (!params.strictLaunch) {
+              markBackgrounded(run.session);
+            }
+            return { status: "started" as const, run };
+          }, "exec-host:approval");
+        } catch (error) {
+          if (error instanceof GatewayDrainingError) {
+            await sendDeniedFollowup("gateway-draining");
+            return;
           }
-          return { status: "started" as const, run };
-        }, "exec-host:approval");
-      } catch (error) {
-        if (error instanceof GatewayDrainingError) {
-          await sendDeniedFollowup("gateway-draining");
+          admitted = { status: "spawn-failed" };
+        }
+
+        if (admitted.status === "approval-state-write-failed") {
+          await denyApprovalStateWriteFailure();
           return;
         }
-        admitted = { status: "spawn-failed" };
-      }
+        if (admitted.status === "run-aborted") {
+          return;
+        }
+        if (admitted.status === "operand-drift") {
+          await recordOutcome?.({ kind: "not-dispatched" });
+          await sendExecApprovalFollowupResult(followupTarget, admitted.message);
+          return;
+        }
+        if (admitted.status === "spawn-failed") {
+          await sendDeniedFollowup("spawn-failed");
+          return;
+        }
 
-      if (admitted.status === "approval-state-write-failed") {
-        await denyApprovalStateWriteFailure();
-        return;
-      }
-      if (admitted.status === "run-aborted") {
-        return;
-      }
-      if (admitted.status === "operand-drift") {
-        await recordOutcome?.({ kind: "not-dispatched" });
-        await sendExecApprovalFollowupResult(followupTarget, admitted.message);
-        return;
-      }
-      if (admitted.status === "spawn-failed") {
-        await sendDeniedFollowup("spawn-failed");
-        return;
-      }
+        const { run } = admitted;
 
-      const { run } = admitted;
-
-      const outcome = await (strictCustody
-        ? strictCustody.run(() => run.promise)
-        : run.promise);
-      if (!outcome.timedOut && isShellCleanupCertain(run.session) && hasObservedExit(outcome)) {
-        await recordOutcome?.({ kind: "exited", exitCode: outcome.exitCode });
-      }
-      const dynamicFollowupText = await resolveGatewayExecApprovalFollowupText({
-        approvalFollowup: params.approvalFollowup,
-        approvalId,
-        sessionId: run.session.id,
-        trigger: params.trigger,
-        outcome,
-      });
-      const approvalFollowupText = normalizeStringEntries([
-        params.approvalFollowupText ?? "",
-        dynamicFollowupText ?? "",
-      ]).join("\n\n");
-      const summary = buildGatewayExecApprovalFollowupSummary({
-        approvalId,
-        sessionId: run.session.id,
-        outcome,
-        trigger: params.trigger,
-        approvalFollowupText,
-      });
-      await sendExecApprovalFollowupResult(followupTarget, summary);
+        const outcome = await (strictCustody ? strictCustody.run(() => run.promise) : run.promise);
+        if (!outcome.timedOut && isShellCleanupCertain(run.session) && hasObservedExit(outcome)) {
+          await recordOutcome?.({ kind: "exited", exitCode: outcome.exitCode });
+        }
+        const dynamicFollowupText = await resolveGatewayExecApprovalFollowupText({
+          approvalFollowup: params.approvalFollowup,
+          approvalId,
+          sessionId: run.session.id,
+          trigger: params.trigger,
+          outcome,
+        });
+        const approvalFollowupText = normalizeStringEntries([
+          params.approvalFollowupText ?? "",
+          dynamicFollowupText ?? "",
+        ]).join("\n\n");
+        const summary = buildGatewayExecApprovalFollowupSummary({
+          approvalId,
+          sessionId: run.session.id,
+          outcome,
+          trigger: params.trigger,
+          approvalFollowupText,
+        });
+        await sendExecApprovalFollowupResult(followupTarget, summary);
       } finally {
         strictCustody?.release();
       }

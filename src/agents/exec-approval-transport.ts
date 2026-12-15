@@ -4,6 +4,10 @@ export type ExecApprovalRegistration = {
   id: string;
   expiresAtMs: number;
   finalDecision?: string | null;
+  strictLaunchBinding?: {
+    summaryDigest: string;
+    attemptId: string;
+  };
 };
 
 export type ExecApprovalExecution = {

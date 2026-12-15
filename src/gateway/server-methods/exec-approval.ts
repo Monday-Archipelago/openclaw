@@ -8,6 +8,7 @@ import {
   validateExecApprovalRequestParams,
   validateExecApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { assertStrictLaunchWireSummary } from "../../agents/bash-tools.exec-strict-launch.js";
 import { resolveExecCommandHighlighting } from "../../config/exec-command-highlighting.js";
 import { sanitizeApprovalScope, type ApprovalScope } from "../../infra/approval-scope.js";
 import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
@@ -36,7 +37,6 @@ import { normalizeCommandSpans } from "../../shared/exec-approval-command-spans.
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { prepareExecApprovalParticipation } from "../exec-approval-participation.js";
 import { InvalidApprovalIdError } from "../exec-approval-registration.js";
-import { assertStrictLaunchDescriptor } from "../../agents/bash-tools.exec-strict-launch.js";
 import {
   buildCronExecOperationBinding,
   parseCronExecOperationBinding,
@@ -154,7 +154,7 @@ export function createExecApprovalHandlers(
         }
         if (p.strictLaunch) {
           try {
-            assertStrictLaunchDescriptor(p.strictLaunch);
+            assertStrictLaunchWireSummary(p.strictLaunch);
           } catch {
             rejectRequest("strict launch approval descriptor is not an approved operation");
             return;

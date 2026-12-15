@@ -1,5 +1,6 @@
-import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 /** Internal, non-serializable description of the supported delegated launch. */
 export type StrictLaunchDescriptor = Readonly<{
@@ -26,6 +27,11 @@ export type StrictLaunchCapability = Readonly<{
   descriptor: StrictLaunchDescriptor;
 }>;
 
+/** Safe approval-RPC projection; environment values never cross this boundary. */
+export type StrictLaunchWireSummary = Readonly<
+  Omit<StrictLaunchDescriptor, "env"> & { envDigest: string }
+>;
+
 const prepared = new WeakMap<
   object,
   { descriptor: StrictLaunchDescriptor; consumed: boolean; approvalId?: string }
@@ -39,7 +45,70 @@ const SYNTHETIC_ENV = Object.freeze({ OPENCLAW_STRICT: "1", PATH: "/usr/bin" });
 const SYNTHETIC_COMMAND = "openclaw-strict-synthetic";
 
 function cloneEnv(env: Readonly<Record<string, string>>) {
-  return Object.freeze(Object.fromEntries(Object.entries(env).sort(([a], [b]) => a.localeCompare(b))));
+  return Object.freeze(
+    Object.fromEntries(Object.entries(env).toSorted(([a], [b]) => a.localeCompare(b))),
+  );
+}
+
+export function strictLaunchWireSummary(
+  descriptor: StrictLaunchDescriptor,
+): StrictLaunchWireSummary {
+  const { env: _env, ...safeDescriptor } = descriptor;
+  return {
+    ...safeDescriptor,
+    envDigest: createHash("sha256")
+      .update(JSON.stringify(Object.entries(descriptor.env).toSorted()))
+      .digest("hex"),
+  };
+}
+
+export function strictLaunchWireSummaryDigest(summary: StrictLaunchWireSummary): string {
+  return createHash("sha256")
+    .update(JSON.stringify(Object.entries(summary).toSorted(([a], [b]) => a.localeCompare(b))))
+    .digest("hex");
+}
+
+export function assertStrictLaunchWireSummary(
+  value: unknown,
+): asserts value is StrictLaunchWireSummary {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("strict launch approval summary is not an approved operation");
+  }
+  const summary = value as Partial<StrictLaunchWireSummary>;
+  if (
+    Object.hasOwn(summary, "env") ||
+    summary.version !== 1 ||
+    summary.kind !== "synthetic-agent-exec" ||
+    summary.executable !== SYNTHETIC_EXECUTABLE ||
+    summary.entrypoint !== SYNTHETIC_ENTRYPOINT ||
+    !Array.isArray(summary.argv) ||
+    summary.argv.length !== 2 ||
+    summary.argv[0] !== SYNTHETIC_EXECUTABLE ||
+    summary.argv[1] !== SYNTHETIC_ENTRYPOINT ||
+    typeof summary.cwd !== "string" ||
+    !summary.cwd.startsWith("/") ||
+    typeof summary.envDigest !== "string" ||
+    !/^[a-f0-9]{64}$/.test(summary.envDigest) ||
+    typeof summary.sessionId !== "string" ||
+    !summary.sessionId ||
+    typeof summary.sessionKey !== "string" ||
+    !summary.sessionKey ||
+    typeof summary.runId !== "string" ||
+    !summary.runId ||
+    typeof summary.ownerScope !== "string" ||
+    !summary.ownerScope ||
+    typeof summary.ownerProfile !== "string" ||
+    !summary.ownerProfile ||
+    typeof summary.model !== "string" ||
+    !summary.model ||
+    summary.placement !== "gateway-local" ||
+    summary.lifetime !== "foreground-required-all" ||
+    typeof summary.deadlineAtMs !== "number" ||
+    !Number.isFinite(summary.deadlineAtMs) ||
+    summary.custody !== "required-all"
+  ) {
+    throw new Error("strict launch approval summary is not an approved operation");
+  }
 }
 
 export function prepareStrictLaunchDescriptor(input: {
@@ -91,7 +160,9 @@ export function prepareStrictLaunchDescriptor(input: {
   return capability;
 }
 
-export function assertStrictLaunchCapability(value: unknown): asserts value is StrictLaunchCapability {
+export function assertStrictLaunchCapability(
+  value: unknown,
+): asserts value is StrictLaunchCapability {
   if (!value || typeof value !== "object" || !prepared.has(value)) {
     throw new Error("strict launch requires trusted prepared capability");
   }
@@ -165,10 +236,10 @@ export function assertStrictLaunchApproval(
   approvalId: string,
 ): void {
   assertStrictLaunchCapability(value);
-  if (
-    prepared.get(value)?.approvalId !== approvalId ||
-    approvalOwners.get(approvalId) !== value
-  ) {
+  if (prepared.get(value)?.consumed) {
+    throw new Error("strict launch approval binding is missing or replayed");
+  }
+  if (prepared.get(value)?.approvalId !== approvalId || approvalOwners.get(approvalId) !== value) {
     throw new Error("strict launch approval binding is missing or replayed");
   }
 }

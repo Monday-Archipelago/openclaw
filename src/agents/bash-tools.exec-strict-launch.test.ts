@@ -4,9 +4,11 @@ import {
   assertStrictLaunchApproval,
   assertStrictLaunchInputs,
   assertStrictLaunchMatches,
+  assertStrictLaunchWireSummary,
   bindStrictLaunchApproval,
   consumeStrictLaunchCapability,
   prepareStrictLaunchDescriptor,
+  strictLaunchWireSummary,
 } from "./bash-tools.exec-strict-launch.js";
 const syntheticArgv = () => [
   process.execPath,
@@ -48,7 +50,7 @@ describe("strict launch binding", () => {
   it.each([
     ["argv", { argv: ["--synthetic", "different"] }],
     ["cwd", { cwd: "/tmp/other" }],
-    ["env", { env: { PATH: "/usr/bin", OPENCLAW_STRICT: "1" } }],
+    ["env", { env: { PATH: "/usr/bin", OPENCLAW_STRICT: "drifted" } }],
     ["owner", { ownerProfile: "other" }],
   ])("rejects %s drift", (_name, change) => {
     const capability = fixture();
@@ -69,12 +71,27 @@ describe("strict launch binding", () => {
     expect(() => assertStrictLaunchMatches(expired, expired.descriptor)).toThrow("expired");
   });
 
+  it("accepts only the redacted approval summary and rejects forged digest or shape", () => {
+    const summary = strictLaunchWireSummary(fixture().descriptor);
+    expect(summary).not.toHaveProperty("env");
+    expect(summary.envDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(() => assertStrictLaunchWireSummary(summary)).not.toThrow();
+    expect(() => assertStrictLaunchWireSummary({ ...summary, envDigest: "forged" })).toThrow(
+      "not an approved operation",
+    );
+    expect(() => assertStrictLaunchWireSummary({ ...summary, env: { PATH: "/usr/bin" } })).toThrow(
+      "not an approved operation",
+    );
+  });
+
   it("binds an approval id once and rejects replay or swap", () => {
     const capability = fixture();
     bindStrictLaunchApproval(capability, "approval-1");
     expect(() => assertStrictLaunchApproval(capability, "approval-1")).not.toThrow();
     expect(() => bindStrictLaunchApproval(capability, "approval-2")).toThrow("cannot be replaced");
-    expect(() => assertStrictLaunchApproval(capability, "approval-2")).toThrow("missing or replayed");
+    expect(() => assertStrictLaunchApproval(capability, "approval-2")).toThrow(
+      "missing or replayed",
+    );
   });
 
   it("retires the server-record binding when the operation is consumed", () => {

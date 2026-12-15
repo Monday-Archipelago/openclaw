@@ -41,6 +41,7 @@ import {
 import { captureApprovedCwdSnapshot } from "../infra/system-run-cwd-binding.js";
 import {
   GatewayDrainingError,
+  beginGatewayRootWorkAdmissionWhenOpen,
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { markBackgrounded } from "./bash-process-registry.js";
@@ -91,7 +92,13 @@ import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
-import { assertStrictLaunchCapability } from "./bash-tools.exec-strict-launch.js";
+import {
+  assertStrictLaunchCapability,
+  assertStrictLaunchApproval,
+  bindStrictLaunchApproval,
+  assertStrictLaunchInputs,
+  assertStrictLaunchMatches,
+} from "./bash-tools.exec-strict-launch.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -104,14 +111,31 @@ export async function processGatewayAllowlist(
 ): Promise<ProcessGatewayAllowlistResult> {
   if (params.strictLaunch) {
     assertStrictLaunchCapability(params.strictLaunch);
+    assertStrictLaunchInputs(params.strictLaunch, {
+      command: params.command,
+      cwd: params.workdir,
+      env: params.env,
+    });
+    if (params.approvalTransport) {
+      return createGatewayExecDenial(params)("strict launch transport is unsupported");
+    }
+    assertStrictLaunchMatches(params.strictLaunch, {
+      ...params.strictLaunch.descriptor,
+      cwd: params.workdir,
+      env: params.env,
+    });
     if (
       params.bypassHostApprovalFloors === true ||
       params.pty ||
       params.durable ||
+      params.scopeKey !== params.strictLaunch.descriptor.ownerScope ||
+      params.sessionId !== params.strictLaunch.descriptor.sessionId ||
+      params.sessionKey !== params.strictLaunch.descriptor.sessionKey ||
+      params.runId !== params.strictLaunch.descriptor.runId ||
       params.strictLaunch.descriptor.placement !== "gateway-local" ||
       params.strictLaunch.descriptor.lifetime !== "foreground-required-all"
     ) {
-      return { deniedResult: createGatewayExecDenial(params)("unsupported strict launch placement") };
+      return createGatewayExecDenial(params)("unsupported strict launch placement");
     }
   }
   const deny = createGatewayExecDenial(params);
@@ -301,6 +325,9 @@ export async function processGatewayAllowlist(
     resolvedPath?: string;
     allowAlwaysDecision?: AllowAlwaysPersistenceDecision;
   }) => {
+    if (params.strictLaunch && options.source === "explicit-approval" && approvalId) {
+      assertStrictLaunchApproval(params.strictLaunch, approvalId);
+    }
     const policyAuthorization =
       options.source === "current-policy" || options.source === "ask-fallback";
     const durableApprovalRequired =
@@ -341,6 +368,23 @@ export async function processGatewayAllowlist(
         requireDurableAllowlistApproval:
           policyAuthorization && durableApprovalRequirement === "segment-allowlist",
         ...(params.strictLaunch ? { strictLaunch: params.strictLaunch.descriptor } : {}),
+        ...(params.strictLaunch &&
+        (options.source === "explicit-approval" || options.source === "current-policy")
+          ? {
+              strictLaunchApproval: {
+                approvalId,
+                decision:
+                  options.source === "explicit-approval"
+                    ? ("allow-once" as const)
+                    : ("current-policy" as const),
+                attemptId: params.toolCallId ?? params.runId ?? "strict-attempt",
+                sessionId: params.sessionId ?? "",
+                sessionKey: params.sessionKey ?? "",
+                runId: params.runId ?? "",
+                ownerScope: params.scopeKey ?? "",
+              },
+            }
+          : {}),
       },
       ...(options.allowAlwaysDecision ? { allowAlwaysDecision: options.allowAlwaysDecision } : {}),
     });
@@ -793,6 +837,9 @@ export async function processGatewayAllowlist(
       sentApproverDms,
       unavailableReason,
     } = approvalRoute;
+    if (params.strictLaunch) {
+      bindStrictLaunchApproval(params.strictLaunch, approvalId);
+    }
     emitApprovalEvent({
       action: "exec.approval.requested",
       outcome: "success",
@@ -1019,7 +1066,13 @@ export async function processGatewayAllowlist(
     };
 
     void (async () => {
-      const approvalDecision = await resolveApprovalForExecution(sendApprovalRequestFailedFollowup);
+      const strictCustody = params.strictLaunch
+        ? await beginGatewayRootWorkAdmissionWhenOpen("exec-host:strict-approval", params.signal)
+        : undefined;
+      try {
+      const approvalDecision = await (strictCustody
+        ? strictCustody.run(() => resolveApprovalForExecution(sendApprovalRequestFailedFollowup))
+        : resolveApprovalForExecution(sendApprovalRequestFailedFollowup));
       if (approvalDecision.requestFailed || approvalDecision.runAborted || params.signal?.aborted) {
         return;
       }
@@ -1087,6 +1140,7 @@ export async function processGatewayAllowlist(
               sessionKey: params.notifySessionKey ?? params.sessionKey,
               agentId: params.agentId,
               timeoutSec: lifetime.killAfterSec,
+              strictLaunch: params.strictLaunch,
               startupSignal: params.signal,
               assertCurrent,
               beforeSpawn: async () => {
@@ -1107,7 +1161,9 @@ export async function processGatewayAllowlist(
             return { status: "spawn-failed" as const };
           }
 
-          markBackgrounded(run.session);
+          if (!params.strictLaunch) {
+            markBackgrounded(run.session);
+          }
           return { status: "started" as const, run };
         }, "exec-host:approval");
       } catch (error) {
@@ -1137,7 +1193,9 @@ export async function processGatewayAllowlist(
 
       const { run } = admitted;
 
-      const outcome = await run.promise;
+      const outcome = await (strictCustody
+        ? strictCustody.run(() => run.promise)
+        : run.promise);
       if (!outcome.timedOut && isShellCleanupCertain(run.session) && hasObservedExit(outcome)) {
         await recordOutcome?.({ kind: "exited", exitCode: outcome.exitCode });
       }
@@ -1160,6 +1218,9 @@ export async function processGatewayAllowlist(
         approvalFollowupText,
       });
       await sendExecApprovalFollowupResult(followupTarget, summary);
+      } finally {
+        strictCustody?.release();
+      }
     })()
       .catch(async (): Promise<void> => {
         if (gatewayInvocationStarted || params.signal?.aborted) {

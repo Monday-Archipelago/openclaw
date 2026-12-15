@@ -328,6 +328,27 @@ export const ExecApprovalRequestParamsSchema = closedObject({
   deliverToApprovalClientsOnly: Type.Optional(Type.Boolean()),
   timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
   twoPhase: Type.Optional(Type.Boolean()),
+  strictLaunch: Type.Optional(
+    closedObject({
+      version: Type.Literal(1),
+      kind: Type.Literal("synthetic-agent-exec"),
+      executable: NonEmptyString,
+      entrypoint: NonEmptyString,
+      argv: Type.Array(Type.String(), { minItems: 2, maxItems: 8 }),
+      cwd: NonEmptyString,
+      envDigest: NonEmptyString,
+      sessionId: NonEmptyString,
+      sessionKey: NonEmptyString,
+      runId: NonEmptyString,
+      ownerScope: NonEmptyString,
+      ownerProfile: NonEmptyString,
+      model: NonEmptyString,
+      placement: Type.Literal("gateway-local"),
+      lifetime: Type.Literal("foreground-required-all"),
+      deadlineAtMs: Type.Number(),
+      custody: Type.Literal("required-all"),
+    }),
+  ),
 });
 
 export const ExecApprovalResolveParamsSchema = closedObject({

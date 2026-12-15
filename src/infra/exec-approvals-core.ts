@@ -195,6 +195,7 @@ export type ExecApprovalRequestPayload = {
   turnSourceThreadId?: string | number | null;
   cronExecutionSource?: ExecApprovalCronExecutionSource | null;
   cronOperationBinding?: string | null;
+  strictLaunch?: ExecApprovalRequestParams["strictLaunch"];
 };
 
 export type ExecApprovalRequest = {

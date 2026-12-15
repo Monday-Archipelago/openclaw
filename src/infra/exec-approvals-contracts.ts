@@ -34,6 +34,15 @@ export type ExecApprovalUsageAuthorization = {
   requireDurableAllowlistApproval?: boolean;
   /** Trusted host-owned snapshot; never accepted from serialized approval input. */
   strictLaunch?: StrictLaunchDescriptor;
+  strictLaunchApproval?: {
+    approvalId: string;
+    decision: "allow-once" | "current-policy";
+    attemptId: string;
+    sessionId: string;
+    sessionKey: string;
+    runId: string;
+    ownerScope: string;
+  };
 };
 
 export type ExecAuthorizationCommitInput = {

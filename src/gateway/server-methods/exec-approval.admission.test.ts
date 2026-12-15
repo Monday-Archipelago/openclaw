@@ -7,6 +7,46 @@ import { cancelUnboundRunApprovals } from "./approval-run-cancellation.js";
 import { createExecApprovalFixture, requestExecApproval } from "./exec-approval.test-support.js";
 
 describe("exec approval admission", () => {
+  it("rejects a strict approval request without trusted runtime authority", async (testContext) => {
+    const fixture = await createExecApprovalFixture(testContext, { preparePersistence: false });
+    return await fixture.run(async () => {
+      const { handlers, respond, context } = fixture;
+      await requestExecApproval({
+        handlers,
+        respond,
+        context,
+        params: {
+          id: "strict-untrusted",
+          host: "gateway",
+          command: "openclaw-strict-synthetic",
+          strictLaunch: {
+            version: 1,
+            kind: "synthetic-agent-exec",
+            executable: "/usr/bin/node",
+            entrypoint: "/tmp/strict-agent-exec-fixture.mjs",
+            argv: ["/usr/bin/node", "/tmp/strict-agent-exec-fixture.mjs"],
+            cwd: "/tmp",
+            envDigest: "digest",
+            sessionId: "session",
+            sessionKey: "agent:main:session",
+            runId: "run",
+            ownerScope: "scope",
+            ownerProfile: "main",
+            model: "synthetic",
+            placement: "gateway-local",
+            lifetime: "foreground-required-all",
+            deadlineAtMs: Date.now() + 60_000,
+            custody: "required-all",
+          },
+        },
+      });
+      expect(respond.mock.calls[0]?.[0]).toBe(false);
+      expect(respond.mock.calls[0]?.[2]).toEqual(
+        expect.objectContaining({ message: "strict launch approval requires trusted agent runtime authority" }),
+      );
+    });
+  });
+
   it("rejects approval registration after the owning run was aborted", async (testContext) => {
     const fixture = await createExecApprovalFixture(testContext, { preparePersistence: false });
     return await fixture.run(async () => {

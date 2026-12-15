@@ -143,6 +143,14 @@ export function createExecApprovalHandlers(
         const host = normalizeOptionalString(p.host) ?? "";
         const nodeId = normalizeOptionalString(p.nodeId) ?? "";
         const trustedAgentRuntime = client?.internal?.agentRuntimeIdentity;
+        if (p.strictLaunch && !trustedAgentRuntime) {
+          rejectRequest("strict launch approval requires trusted agent runtime authority");
+          return;
+        }
+        if (p.strictLaunch && host !== "gateway") {
+          rejectRequest("strict launch approval supports gateway-local execution only");
+          return;
+        }
         if (
           trustedAgentRuntime &&
           context.validateAgentRuntimeApprovalAuthority?.(trustedAgentRuntime) !== true
@@ -328,6 +336,7 @@ export function createExecApprovalHandlers(
                 env: p.env,
               })
             : null,
+          strictLaunch: p.strictLaunch,
         };
         let record: ReturnType<typeof manager.create>;
         try {

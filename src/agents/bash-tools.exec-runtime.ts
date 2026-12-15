@@ -74,6 +74,13 @@ import type { DurableExecOptions } from "./bash-tools.exec-types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { chunkString, clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
+import {
+  assertStrictLaunchCapability,
+  assertStrictLaunchInputs,
+  assertStrictLaunchMatches,
+  consumeStrictLaunchCapability,
+  type StrictLaunchCapability,
+} from "./bash-tools.exec-strict-launch.js";
 import { captureAgentCleanupScope, recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -245,6 +252,7 @@ export async function runExecProcess({
   assertCurrent?: () => void;
   initiateSpawn?: SpawnInitiation;
   releaseSpawn?: (reason?: "retry") => void;
+  strictLaunch?: StrictLaunchCapability;
 }): Promise<ExecProcessHandle> {
   const processOwners = opts.requestOwners ?? opts.accessLossOwners;
   const requestSignal = execRequestAbortSignal(processOwners);
@@ -257,7 +265,12 @@ export async function runExecProcess({
   const operatorSignal = operatorAuthority?.signal;
   let releaseOperatorAuthority: (() => void) | undefined;
   const startedAt = Date.now();
-  const timeoutMs = resolveExecTimeoutMs(opts.timeoutSec);
+  const timeoutMs = opts.strictLaunch
+    ? Math.min(
+        resolveExecTimeoutMs(opts.timeoutSec) ?? Number.POSITIVE_INFINITY,
+        Math.max(1, opts.strictLaunch.descriptor.deadlineAtMs - Date.now()),
+      )
+    : resolveExecTimeoutMs(opts.timeoutSec);
   if (timeoutMs !== undefined) {
     recordDiagnosticToolExecutionDeadline(startedAt + timeoutMs);
   }
@@ -549,6 +562,7 @@ export async function runExecProcess({
 
   let durable: DurableExecOptions | undefined;
   let managedRun: ManagedRun | null = null;
+  let releaseStrictScope: (() => Promise<void>) | undefined;
   let cancelReason: TerminationReason | undefined;
   const onRequestCancelled = () => {
     if (durable && isAgentRunRestartAbortReason(requestSignal?.reason)) {
@@ -656,7 +670,36 @@ export async function runExecProcess({
         }),
       );
     }
-    const spawnSpec = await prepareSpawnSpec();
+    let spawnSpec = await prepareSpawnSpec();
+    if (opts.strictLaunch) {
+      assertStrictLaunchCapability(opts.strictLaunch);
+      assertStrictLaunchInputs(opts.strictLaunch, {
+        command: opts.command,
+        cwd: opts.workdir,
+        env: opts.env,
+      });
+      if (opts.sandbox || opts.usePty || opts.durable || spawnSpec.mode !== "child") {
+        throw new Error("strict launch supports only a local foreground child");
+      }
+      const strictSpawnSpec: Extract<SpawnInput, { mode: "child" }> = {
+        mode: "child",
+        argv: [...opts.strictLaunch.descriptor.argv],
+        env: { ...opts.strictLaunch.descriptor.env } as NodeJS.ProcessEnv,
+        cwd: opts.strictLaunch.descriptor.cwd,
+        stdinMode: "pipe-closed" as const,
+      };
+      spawnSpec = strictSpawnSpec;
+      assertStrictLaunchMatches(opts.strictLaunch, {
+        ...opts.strictLaunch.descriptor,
+        argv: strictSpawnSpec.argv,
+        cwd: strictSpawnSpec.cwd ?? opts.workdir,
+        env: strictSpawnSpec.env as Record<string, string>,
+      });
+      consumeStrictLaunchCapability(opts.strictLaunch);
+      releaseStrictScope = supervisor.acquireScopeCleanup(opts.strictLaunch.descriptor.ownerScope, {
+        processTree: "required-all",
+      });
+    }
     usingPty = spawnSpec.mode === "pty";
     const spawnBase = {
       executionIntent: "agent-tool" as const,
@@ -666,6 +709,7 @@ export async function runExecProcess({
       scopeKey: opts.scopeKey,
       cwd: spawnSpec.cwd ?? opts.workdir,
       env: spawnSpec.env,
+      ...(opts.strictLaunch ? { exactEnv: true as const } : {}),
       timeoutMs,
       workerMemoryBoundary: opts.workerMemoryBoundary,
       captureOutput: false,
@@ -704,7 +748,10 @@ export async function runExecProcess({
         mode: "child",
         argv: spawnSpec.argv,
         stdinMode: spawnSpec.stdinMode,
-        ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
+        ...(opts.sandbox || opts.strictLaunch ? {} : { releaseOnRootExit: true as const }),
+        ...(opts.strictLaunch
+          ? { delegatedIpc: [{ role: "delegated", direction: "duplex" as const }] }
+          : {}),
       });
     }
     if (durable && requestSignal?.aborted) {
@@ -715,6 +762,8 @@ export async function runExecProcess({
       onOperatorRevoked();
     }
   } catch (error) {
+    await releaseStrictScope?.();
+    releaseStrictScope = undefined;
     launchLifecycle.release();
     onUpdate = undefined;
     const outcome = await finalizeAndSettleSession(runtimeErrorOutcome(error)).finally(
@@ -774,6 +823,8 @@ export async function runExecProcess({
       emitCompleted(finalOutcome);
       return finalOutcome;
     } finally {
+      await releaseStrictScope?.();
+      releaseStrictScope = undefined;
       releaseExecutionContext();
     }
   });

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
 
 /** Internal, non-serializable description of the supported delegated launch. */
 export type StrictLaunchDescriptor = Readonly<{
@@ -9,10 +10,10 @@ export type StrictLaunchDescriptor = Readonly<{
   argv: readonly string[];
   cwd: string;
   env: Readonly<Record<string, string>>;
-  sessionId?: string;
-  sessionKey?: string;
-  runId?: string;
-  ownerScope?: string;
+  sessionId: string;
+  sessionKey: string;
+  runId: string;
+  ownerScope: string;
   ownerProfile: string;
   model: string;
   placement: "gateway-local";
@@ -23,47 +24,61 @@ export type StrictLaunchDescriptor = Readonly<{
 
 export type StrictLaunchCapability = Readonly<{
   descriptor: StrictLaunchDescriptor;
-  readonly provenance: symbol;
 }>;
 
-const provenance = Symbol("openclaw.strictLaunch.provenance");
+const prepared = new WeakMap<
+  object,
+  { descriptor: StrictLaunchDescriptor; consumed: boolean; approvalId?: string }
+>();
+const approvalOwners = new Map<string, object>();
+const SYNTHETIC_EXECUTABLE = process.execPath;
+const SYNTHETIC_ENTRYPOINT = fileURLToPath(
+  new URL("./strict-agent-exec-fixture.mjs", import.meta.url),
+);
+const SYNTHETIC_ENV = Object.freeze({ OPENCLAW_STRICT: "1", PATH: "/usr/bin" });
+const SYNTHETIC_COMMAND = "openclaw-strict-synthetic";
 
 function cloneEnv(env: Readonly<Record<string, string>>) {
   return Object.freeze(Object.fromEntries(Object.entries(env).sort(([a], [b]) => a.localeCompare(b))));
 }
 
 export function prepareStrictLaunchDescriptor(input: {
-  executable: string;
-  entrypoint: string;
   argv: readonly string[];
   cwd: string;
   env: Readonly<Record<string, string>>;
-  sessionId?: string;
-  sessionKey?: string;
-  runId?: string;
-  ownerScope?: string;
+  sessionId: string;
+  sessionKey: string;
+  runId: string;
+  ownerScope: string;
   ownerProfile: string;
   model: string;
   deadlineAtMs: number;
 }): StrictLaunchCapability {
-  if (!input.executable.startsWith("/") || !input.entrypoint.startsWith("/")) {
-    throw new Error("strict launch requires trusted absolute executable and entrypoint");
-  }
   if (!input.cwd.startsWith("/") || !Number.isFinite(input.deadlineAtMs)) {
     throw new Error("strict launch requires canonical cwd and finite deadline");
+  }
+  if (
+    !input.ownerScope ||
+    input.argv.length < 2 ||
+    input.argv[0] !== SYNTHETIC_EXECUTABLE ||
+    input.argv[1] !== SYNTHETIC_ENTRYPOINT ||
+    input.argv.length !== 2 ||
+    !isDeepStrictEqual(cloneEnv(input.env), SYNTHETIC_ENV)
+  ) {
+    throw new Error("strict launch requires the installed synthetic entrypoint and owner scope");
   }
   const descriptor: StrictLaunchDescriptor = Object.freeze({
     version: 1,
     kind: "synthetic-agent-exec",
-    executable: input.executable,
-    entrypoint: input.entrypoint,
+    executable: SYNTHETIC_EXECUTABLE,
+    entrypoint: SYNTHETIC_ENTRYPOINT,
     argv: Object.freeze([...input.argv]),
     cwd: input.cwd,
     env: cloneEnv(input.env),
-    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-    ...(input.sessionKey ? { sessionKey: input.sessionKey } : {}),
-    ...(input.runId ? { runId: input.runId } : {}),
-    ...(input.ownerScope ? { ownerScope: input.ownerScope } : {}),
+    sessionId: input.sessionId,
+    sessionKey: input.sessionKey,
+    runId: input.runId,
+    ownerScope: input.ownerScope,
     ownerProfile: input.ownerProfile,
     model: input.model,
     placement: "gateway-local",
@@ -71,12 +86,84 @@ export function prepareStrictLaunchDescriptor(input: {
     deadlineAtMs: input.deadlineAtMs,
     custody: "required-all",
   });
-  return Object.freeze({ descriptor, provenance });
+  const capability = Object.freeze({ descriptor });
+  prepared.set(capability, { descriptor, consumed: false });
+  return capability;
 }
 
 export function assertStrictLaunchCapability(value: unknown): asserts value is StrictLaunchCapability {
-  if (!value || typeof value !== "object" || (value as StrictLaunchCapability).provenance !== provenance) {
+  if (!value || typeof value !== "object" || !prepared.has(value)) {
     throw new Error("strict launch requires trusted prepared capability");
+  }
+}
+
+export function consumeStrictLaunchCapability(value: StrictLaunchCapability): void {
+  assertStrictLaunchCapability(value);
+  const state = prepared.get(value)!;
+  if (state.consumed) {
+    throw new Error("strict launch capability was already consumed");
+  }
+  state.consumed = true;
+}
+
+export function assertStrictLaunchDescriptor(descriptor: StrictLaunchDescriptor): void {
+  if (
+    descriptor.version !== 1 ||
+    descriptor.kind !== "synthetic-agent-exec" ||
+    descriptor.executable !== SYNTHETIC_EXECUTABLE ||
+    descriptor.entrypoint !== SYNTHETIC_ENTRYPOINT ||
+    descriptor.argv.length !== 2 ||
+    descriptor.argv[0] !== SYNTHETIC_EXECUTABLE ||
+    descriptor.argv[1] !== SYNTHETIC_ENTRYPOINT ||
+    !isDeepStrictEqual(descriptor.env, SYNTHETIC_ENV) ||
+    !descriptor.sessionId ||
+    !descriptor.sessionKey ||
+    !descriptor.runId ||
+    !descriptor.ownerScope ||
+    descriptor.placement !== "gateway-local" ||
+    descriptor.lifetime !== "foreground-required-all" ||
+    descriptor.custody !== "required-all" ||
+    !Number.isFinite(descriptor.deadlineAtMs)
+  ) {
+    throw new Error("strict launch descriptor is not an approved synthetic operation");
+  }
+}
+
+export function assertStrictLaunchInputs(
+  capability: StrictLaunchCapability,
+  actual: { cwd: string; env: Readonly<Record<string, string>>; command: string },
+): void {
+  assertStrictLaunchCapability(capability);
+  if (
+    actual.command !== SYNTHETIC_COMMAND ||
+    actual.cwd !== capability.descriptor.cwd ||
+    !isDeepStrictEqual(actual.env, capability.descriptor.env)
+  ) {
+    throw new Error("strict launch input binding drifted");
+  }
+}
+
+export function bindStrictLaunchApproval(value: StrictLaunchCapability, approvalId: string): void {
+  assertStrictLaunchCapability(value);
+  const state = prepared.get(value)!;
+  if (state.approvalId && state.approvalId !== approvalId) {
+    throw new Error("strict launch approval binding cannot be replaced");
+  }
+  const existing = approvalOwners.get(approvalId);
+  if (existing && existing !== value) {
+    throw new Error("strict launch approval id is already bound to another operation");
+  }
+  approvalOwners.set(approvalId, value);
+  state.approvalId = approvalId;
+}
+
+export function assertStrictLaunchApproval(
+  value: StrictLaunchCapability,
+  approvalId: string,
+): void {
+  assertStrictLaunchCapability(value);
+  if (prepared.get(value)?.approvalId !== approvalId) {
+    throw new Error("strict launch approval binding is missing or replayed");
   }
 }
 
@@ -93,4 +180,3 @@ export function assertStrictLaunchMatches(
     throw new Error("strict launch authorization binding drifted");
   }
 }
-

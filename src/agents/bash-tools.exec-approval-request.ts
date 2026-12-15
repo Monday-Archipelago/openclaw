@@ -13,12 +13,14 @@ import type {
   ExecSecurity,
   SystemRunApprovalPlan,
 } from "../infra/exec-approvals.js";
+import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { markToolDecisionRecorded } from "./agent-tools.before-tool-call.decision.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 import type { StrictLaunchDescriptor } from "./bash-tools.exec-strict-launch.js";
+import { createHash } from "node:crypto";
 
 const APPROVAL_REQUEST_TIMEOUT_MS = DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000;
 
@@ -26,6 +28,8 @@ const loadExecApprovalCommandSpansRuntime = createLazyPromise(
   () => import("./bash-tools.exec-approval-request.runtime.js"),
   { cacheRejections: true },
 );
+
+type StrictLaunchApprovalSummary = NonNullable<ExecApprovalRequestParams["strictLaunch"]>;
 
 type RequestExecApprovalDecisionParams = {
   id: string;
@@ -58,9 +62,20 @@ type RequestExecApprovalDecisionParams = {
   strictLaunch?: StrictLaunchDescriptor;
 };
 
-type ExecApprovalRequestToolParams = RequestExecApprovalDecisionParams & {
+function strictLaunchSummary(descriptor: StrictLaunchDescriptor) {
+  const { env: _env, ...safeDescriptor } = descriptor;
+  return {
+    ...safeDescriptor,
+    envDigest: createHash("sha256")
+      .update(JSON.stringify(Object.entries(descriptor.env).toSorted()))
+      .digest("hex"),
+  };
+}
+
+type ExecApprovalRequestToolParams = Omit<RequestExecApprovalDecisionParams, "strictLaunch"> & {
   timeoutMs: number;
   twoPhase: true;
+  strictLaunch?: StrictLaunchApprovalSummary;
 };
 
 type ParsedDecision = { present: boolean; value: string | null };
@@ -254,6 +269,7 @@ async function buildHostApprovalDecisionParams(
     ...buildExecApprovalTurnSourceContext(params),
     timeoutMs: DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
     twoPhase: true,
+    ...(params.strictLaunch ? { strictLaunch: strictLaunchSummary(params.strictLaunch) } : {}),
   };
 }
 

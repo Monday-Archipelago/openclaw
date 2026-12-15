@@ -41,6 +41,22 @@ export function assertCurrentUsageAuthorization(params: {
   const delayedAuthorization =
     params.authorization.source === "explicit-approval" ||
     params.authorization.source === "auto-review";
+  if (params.authorization.strictLaunch) {
+    const strict = params.authorization.strictLaunch;
+    const receipt = params.authorization.strictLaunchApproval;
+    if (
+      !receipt ||
+      (receipt.decision !== "allow-once" && receipt.decision !== "current-policy") ||
+      receipt.sessionId !== strict.sessionId ||
+      receipt.sessionKey !== strict.sessionKey ||
+      receipt.runId !== strict.runId ||
+      receipt.ownerScope !== strict.ownerScope ||
+      (params.authorization.source !== "explicit-approval" &&
+        params.authorization.source !== "current-policy")
+    ) {
+      throw new Error("Strict launch approval authority is missing or mismatched");
+    }
+  }
   if (delayedAuthorization) {
     const expectedPolicy = params.authorization.policySnapshot;
     if (

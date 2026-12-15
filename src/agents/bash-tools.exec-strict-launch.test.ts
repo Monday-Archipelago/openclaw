@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
   assertStrictLaunchCapability,
+  assertStrictLaunchApproval,
+  assertStrictLaunchInputs,
   assertStrictLaunchMatches,
+  bindStrictLaunchApproval,
   prepareStrictLaunchDescriptor,
 } from "./bash-tools.exec-strict-launch.js";
+const syntheticArgv = () => [
+  process.execPath,
+  new URL("./strict-agent-exec-fixture.mjs", import.meta.url).pathname,
+];
 
 function fixture(deadlineAtMs = Date.now() + 60_000) {
   return prepareStrictLaunchDescriptor({
-    executable: "/opt/openclaw/bin/node",
-    entrypoint: "/opt/openclaw/bin/openclaw-agent-exec",
-    argv: ["--synthetic", "echo"],
+    argv: syntheticArgv().slice(0, 2),
     cwd: "/tmp/openclaw-strict",
-    env: { PATH: "/opt/openclaw/bin", OPENCLAW_STRICT: "1" },
+    env: { PATH: "/usr/bin", OPENCLAW_STRICT: "1" },
     sessionId: "session-1",
     sessionKey: "agent:main:session-1",
     runId: "run-1",
@@ -30,6 +35,13 @@ describe("strict launch binding", () => {
     expect(Object.isFrozen(capability.descriptor.env)).toBe(true);
     expect(() => assertStrictLaunchCapability(capability)).not.toThrow();
     expect(() => assertStrictLaunchMatches(capability, capability.descriptor)).not.toThrow();
+    expect(() =>
+      assertStrictLaunchInputs(capability, {
+        command: "openclaw-strict-synthetic",
+        cwd: capability.descriptor.cwd,
+        env: capability.descriptor.env,
+      }),
+    ).not.toThrow();
   });
 
   it.each([
@@ -44,16 +56,23 @@ describe("strict launch binding", () => {
     ).toThrow("binding drifted");
   });
 
-  it("rejects expiry, forged capabilities, and untrusted paths", () => {
+  it("rejects expiry, forged capabilities, and untrusted entrypoints", () => {
     expect(() => assertStrictLaunchCapability({})).toThrow("trusted prepared capability");
     expect(() =>
       prepareStrictLaunchDescriptor({
         ...fixture().descriptor,
-        executable: "node",
+        argv: ["node", syntheticArgv()[1]],
       }),
-    ).toThrow("absolute");
+    ).toThrow("installed synthetic entrypoint");
     const expired = fixture(Date.now() - 1);
     expect(() => assertStrictLaunchMatches(expired, expired.descriptor)).toThrow("expired");
   });
-});
 
+  it("binds an approval id once and rejects replay or swap", () => {
+    const capability = fixture();
+    bindStrictLaunchApproval(capability, "approval-1");
+    expect(() => assertStrictLaunchApproval(capability, "approval-1")).not.toThrow();
+    expect(() => bindStrictLaunchApproval(capability, "approval-2")).toThrow("cannot be replaced");
+    expect(() => assertStrictLaunchApproval(capability, "approval-2")).toThrow("missing or replayed");
+  });
+});

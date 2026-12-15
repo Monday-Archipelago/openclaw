@@ -193,7 +193,12 @@ export function runServiceChildGroupAnchor(): void {
       );
       hardKill = true;
     }
-    closeInheritedLineage();
+    try {
+      closeInheritedLineage();
+    } catch (closeError) {
+      error = new AggregateError([error, closeError], "Service child lineage retirement failed");
+      hardKill = true;
+    }
     await send({
       type: "startup-error",
       anchorPid: process.pid,

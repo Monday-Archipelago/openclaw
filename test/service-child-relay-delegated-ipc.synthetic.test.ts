@@ -7,6 +7,11 @@ import { prepareServiceChildRelay } from "../src/process/supervisor/service-chil
 import { reserveDelegatedIpcEntries } from "../src/process/supervisor/service-child-stdio.js";
 import { mockProcessPlatform } from "../src/test-utils/vitest-spies.js";
 
+// These source fixtures exercise transport only, never native custody qualification.
+vi.mock("../src/process/supervisor/delegated-ipc-custody.js", () => ({
+  assertDelegatedNativeCustody: () => {},
+}));
+
 const linuxNode = process.platform === "linux" && !process.versions.bun;
 
 function delegatedPayload(): string {

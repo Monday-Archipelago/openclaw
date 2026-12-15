@@ -150,7 +150,8 @@ it.skipIf(!linuxNode)("nonexistent delegated payload settles startup cleanup", a
       supervisor.spawn(
         supervisorInput(["/definitely/missing/openclaw-payload"], "delegated-start-failure"),
       ),
-    );
+    ).catch((error) => error);
+    expect(run).toMatchObject({ code: "ENOENT" });
     await closeScope();
   });
 });

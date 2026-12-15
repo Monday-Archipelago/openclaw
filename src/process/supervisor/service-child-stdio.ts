@@ -4,7 +4,7 @@ import type { DelegatedIpcEndpoint, ResolvedDelegatedIpcEndpoint } from "./types
 const MAX_DELEGATED_IPC_FD = 32;
 
 export function validateStdioFd(fd: number, label: string): void {
-  if (!Number.isSafeInteger(fd) || fd < 3 || fd >= MAX_DELEGATED_IPC_FD) {
+  if (!Number.isSafeInteger(fd) || fd < 3) {
     throw new Error(label + " must be a safe file descriptor greater than 2");
   }
 }
@@ -17,8 +17,15 @@ export function setStdioEntry(stdio: SpawnStdioEntry[], fd: number, value: Spawn
   stdio[fd] = value;
 }
 
-export function reserveStdioEntryAt(stdio: SpawnStdioEntry[], fd: number): number {
+function validateDelegatedIpcFd(fd: number): void {
   validateStdioFd(fd, "delegated IPC fd");
+  if (fd >= MAX_DELEGATED_IPC_FD) {
+    throw new Error("delegated IPC fd must be a safe file descriptor below 32");
+  }
+}
+
+export function reserveStdioEntryAt(stdio: SpawnStdioEntry[], fd: number): number {
+  validateDelegatedIpcFd(fd);
   if (stdio[fd] !== undefined && stdio[fd] !== "ignore") {
     throw new Error("delegated IPC fd " + fd + " collides with an existing transport");
   }
@@ -39,7 +46,9 @@ export function reserveDelegatedIpcEntries(
   endpoints: readonly DelegatedIpcEndpoint[] | undefined,
   inheritExisting = false,
 ): ResolvedDelegatedIpcEndpoint[] {
-  const seen = new Set<number>();
+  if ((endpoints?.length ?? 0) > 1) {
+    throw new Error("Only one delegated IPC endpoint is supported");
+  }
   return (endpoints ?? []).map((endpoint) => {
     if (endpoint.role !== "delegated") {
       throw new Error("Unsupported delegated IPC endpoint role");
@@ -47,26 +56,39 @@ export function reserveDelegatedIpcEntries(
     if (endpoint.direction !== "duplex") {
       throw new Error("Only duplex delegated IPC endpoints are supported");
     }
-    if (
-      inheritExisting &&
-      endpoint.fd !== undefined &&
-      stdio[endpoint.fd] !== undefined &&
-      stdio[endpoint.fd] !== "ignore"
-    ) {
-      throw new Error("delegated IPC fd " + endpoint.fd + " collides with an existing transport");
+    if (inheritExisting && endpoint.fd === undefined) {
+      throw new Error("Inherited delegated IPC requires a resolved fd");
     }
-    const fd =
-      endpoint.fd === undefined
-        ? reserveStdioEntry(stdio, "pipe")
-        : inheritExisting
-          ? (validateStdioFd(endpoint.fd, "delegated IPC fd"),
-            setStdioEntry(stdio, endpoint.fd, endpoint.fd),
-            endpoint.fd)
-          : reserveStdioEntryAt(stdio, endpoint.fd);
-    if (seen.has(fd)) {
-      throw new Error("Duplicate delegated IPC endpoint fd " + fd);
+    let fd = endpoint.fd;
+    if (fd === undefined) {
+      fd = 3;
+      while (fd < MAX_DELEGATED_IPC_FD && stdio[fd] !== undefined && stdio[fd] !== "ignore") {
+        fd += 1;
+      }
     }
-    seen.add(fd);
-    return { ...endpoint, fd };
+    validateDelegatedIpcFd(fd);
+    if (stdio[fd] !== undefined && stdio[fd] !== "ignore") {
+      throw new Error("delegated IPC fd " + fd + " collides with an existing transport");
+    }
+    setStdioEntry(stdio, fd, inheritExisting ? fd : "pipe");
+    return { role: "delegated", direction: "duplex", fd };
   });
+}
+
+/** Validate physical inherited descriptor identity before mapping it at either hop. */
+export function validateInheritedDelegatedIpc(
+  endpoints: readonly DelegatedIpcEndpoint[] | undefined,
+  occupiedFds: readonly (number | undefined)[],
+): void {
+  if (!endpoints?.length) {
+    return;
+  }
+  // The scratch table is bounded by the delegated fd limit, not by lineage fds.
+  const stdio: SpawnStdioEntry[] = ["ignore", "ignore", "ignore"];
+  for (const fd of occupiedFds) {
+    if (fd !== undefined && fd >= 3 && fd < MAX_DELEGATED_IPC_FD) {
+      setStdioEntry(stdio, fd, fd);
+    }
+  }
+  reserveDelegatedIpcEntries(stdio, endpoints, true);
 }

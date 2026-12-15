@@ -132,6 +132,9 @@ export async function createChildAdapter(
   params: ChildAdapterInput,
 ): Promise<ProcessAdapterStartup<WorkerChildAdapter>> {
   if (params.anchoredShellCommand !== undefined) {
+    if (params.delegatedIpc?.length) {
+      throw new Error("delegated IPC requires a direct child, not an anchored shell");
+    }
     return await createServiceChildRelayAdapter({
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,

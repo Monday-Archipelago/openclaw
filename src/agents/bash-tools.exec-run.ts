@@ -215,6 +215,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       if (defaults?.strictLaunch && host !== "gateway") {
         throw new Error("strict launch supports gateway-local placement only");
       }
+      if (defaults?.strictLaunch) {
+        throw new Error("strict launch structured supervisor spawn is not yet available");
+      }
       const allowBackground = backgroundAvailable && params.awaitResults !== true;
       const explicitDetachedBackground =
         params.background === true && host !== "node" && processToolAvailable;

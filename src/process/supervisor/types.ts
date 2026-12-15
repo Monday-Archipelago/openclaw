@@ -41,6 +41,9 @@ export type ManagedRun = {
   pid?: number;
   startedAtMs: number;
   stdin?: ManagedRunStdin;
+  delegatedIpc?: readonly (ResolvedDelegatedIpcEndpoint & {
+    stream: import("node:stream").Duplex;
+  })[];
   wait: () => Promise<RunExit>;
   waitForExtinction?: () => Promise<ProcessExtinctionResult>;
   cancel: (reason?: TerminationReason) => void;
@@ -104,6 +107,9 @@ export type SpawnProcessAdapter<WaitSignal = NodeJS.Signals | number | null> = {
   stdin?: ManagedRunStdin;
   oomScoreWrapperSelected?: boolean;
   supportsRawOutput: boolean;
+  delegatedIpc?: readonly (ResolvedDelegatedIpcEndpoint & {
+    stream: import("node:stream").Duplex;
+  })[];
   onStdout: (listener: (chunk: string) => void, onRaw?: (chunk: Buffer) => void) => void;
   onStderr: (listener: (chunk: string) => void, onRaw?: (chunk: Buffer) => void) => void;
   onExit?: (listener: (code: number | null, signal: WaitSignal) => void) => void;

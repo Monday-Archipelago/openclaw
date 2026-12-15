@@ -595,7 +595,10 @@ export function runServiceChildGroupAnchor(): void {
         subreaper?.retainSpawnedChild(command.pid, command);
       }
       await once(command, "spawn");
+      // The payload now owns these inherited descriptors; the anchor must not retain peer copies.
+      closeFds(start.delegatedIpc?.map((endpoint) => endpoint.fd));
     } catch (error) {
+      closeFds(start.delegatedIpc?.map((endpoint) => endpoint.fd));
       await reportStartupFailure(error);
       return;
     }

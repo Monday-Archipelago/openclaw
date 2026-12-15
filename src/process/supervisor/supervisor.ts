@@ -619,6 +619,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         pid: adapter.pid,
         startedAtMs,
         stdin: adapter.stdin,
+        delegatedIpc: adapter.delegatedIpc,
         wait: () => waitPromise,
         waitForExtinction: () => cleanup.promise,
         cancel: (reason = "manual-cancel") => {

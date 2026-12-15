@@ -223,7 +223,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
       const elevatedRequested = elevatedMode !== "off";
       if (
         defaults?.strictLaunch &&
-        (elevatedRequested || params.background === true || typeof params.yieldMs === "number")
+        (elevatedRequested || launchesBackground || params.pty === true || typeof params.yieldMs === "number")
       ) {
         throw new Error("strict launch requires foreground, non-elevated, non-detached execution");
       }
@@ -334,6 +334,9 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           elevatedMode === "full" &&
           modePolicyAllowsFullBypass &&
           hostPolicyAllowsFullBypass);
+      if (defaults?.strictLaunch && (bypassApprovals || defaults.bypassHostApprovalFloors)) {
+        throw new Error("strict launch cannot bypass host approval policy");
+      }
       if (bypassApprovals) {
         ask = "off";
       }

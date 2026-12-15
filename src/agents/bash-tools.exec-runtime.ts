@@ -815,7 +815,7 @@ export async function runExecProcess({
         stdinMode: spawnSpec.stdinMode,
         ...(opts.sandbox || opts.strictLaunch ? {} : { releaseOnRootExit: true as const }),
         ...(opts.strictLaunch
-          ? { delegatedIpc: [{ role: "delegated", direction: "duplex" as const }] }
+          ? { delegatedIpc: [{ role: "delegated", direction: "duplex" as const, fd: 9 }] }
           : {}),
       });
     }
